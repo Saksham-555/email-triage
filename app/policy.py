@@ -53,7 +53,8 @@ def draft_flags(draft: str, allowed_domains: tuple[str, ...]) -> list[str]:
 
 def apply_policy(email: InboundEmail, triage: Triage | None, allowed_domains: tuple[str, ...]) -> PolicyResult:
     if triage is None:
-        return PolicyResult(None, "Needs human", [])
+        # No triage to override, but an opt-out still has to stand out to the human.
+        return PolicyResult(None, "Needs human", ["opt_out"] if is_opt_out(email) else [])
     flags = []
     if is_opt_out(email):
         triage = triage.model_copy(update={"category": "compliance_consent", "urgency": "urgent",

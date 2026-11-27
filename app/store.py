@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS emails (
     cost_usd REAL NOT NULL DEFAULT 0,
     latency_ms INTEGER NOT NULL DEFAULT 0,
     model_profile TEXT,
+    monday_item_id TEXT,
     created_at TEXT NOT NULL
 )
 """
@@ -36,6 +37,7 @@ CREATE TABLE IF NOT EXISTS emails (
 # shows in /failed and can be retried once its claim is older than LEASE_SECONDS.
 LEASE_SECONDS = 120
 PENDING_ERROR = "triage did not complete"
+ADDED_COLUMNS = ("claimed_at", "monday_item_id")  # columns added after Part 2's first schema
 
 
 def _now() -> str:
@@ -56,6 +58,11 @@ def _connect(db_path: str) -> sqlite3.Connection:
 def init_db(db_path: str) -> None:
     with closing(_connect(db_path)) as conn, conn:
         conn.execute(SCHEMA)
+        # A database made by an earlier part lacks later columns; add them and keep the rows.
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(emails)")}
+        for name in ADDED_COLUMNS:
+            if name not in columns:
+                conn.execute(f"ALTER TABLE emails ADD COLUMN {name} TEXT")  # names come from ADDED_COLUMNS
 
 
 def claim(db_path: str, email: InboundEmail, model_profile: str) -> int | None:
@@ -97,6 +104,11 @@ def save_outcome(db_path: str, ticket_id: int, outcome: TriageOutcome, review_st
             (outcome.status, outcome.attempts, triage_json, review_status, json.dumps(flags), outcome.error,
              outcome.tokens_in, outcome.tokens_out, outcome.cost_usd, outcome.latency_ms, model_profile,
              ticket_id))
+
+
+def set_monday_item_id(db_path: str, ticket_id: int, item_id: str) -> None:
+    with closing(_connect(db_path)) as conn, conn:
+        conn.execute("UPDATE emails SET monday_item_id = ? WHERE id = ?", (item_id, ticket_id))
 
 
 def get(db_path: str, ticket_id: int) -> dict | None:

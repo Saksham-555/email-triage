@@ -123,3 +123,33 @@ The draft checks look for promise words ("we will refund", "guaranteed"), return
 These rules are deliberately cautious. A careful sentence like "no results are guaranteed" will still be flagged because it contains "guaranteed". That is a false positive, and we accept it: the cost is a human reading one more draft, while the cost of missing a real promise to a financial-services client is much higher.
 
 What to say: "The AI drafts, but plain code enforces the rules that matter legally, like opt-outs and no promises. The rules are cautious on purpose; a false alarm costs a minute of review, a missed promise costs money."
+
+## Part 4, Monday.com: what was built
+
+Every saved ticket, triaged or failed, now becomes an item on a Monday board. The service talks to Monday through its API using GraphQL. A setup script created the board and its 13 columns once, and wrote down the hidden ID of every column and every status label in a file called board_config.json.
+
+Those hidden IDs matter. On your real board, Monday gave the status labels IDs that do not follow the order you see on screen: Escalated got 2, Sent got 6, Rejected got 11. If the code had written "the third label", tickets would have shown the wrong status. Reading the real IDs once and saving them avoids that.
+
+The queries never change. The email's words travel separately as variables, so an email subject full of strange characters cannot change what the query does. It is the same idea as protecting a database from SQL injection.
+
+Monday often answers "200 OK" even when a request failed, with the error tucked inside the reply. So the code always looks inside every reply, not just at the status code. When Monday says "slow down, try again in a few seconds", the code waits and tries once, but never waits more than ten seconds, because the ticket is already safe in our database and can be pushed later.
+
+If Monday is down, nothing is lost. The ticket stays saved with no Monday item, and a new route, /emails/{id}/sync, pushes it when Monday is back. Each new item is created with an Idempotency-Key based on the email's Message-ID, so if the network drops after Monday created the item but before we heard back, asking again returns the same item instead of making a second one. The item ID is also saved the moment it is known.
+
+Urgent tickets, including opt-outs, trigger an alert: a Slack message if a Slack webhook is set, otherwise a warning line in the log. The alert carries only the ticket number, category, flags and the Monday link, never the email text or address.
+
+## Part 4, two bugs that only the live run could find
+
+The first live run failed with an error page. Claude Code traced it: your real triage.db had been created before we added the "claimed_at" column for the lease in Part 2, so every new email failed to save. The tests never saw this because each test starts with a brand-new database. The fix adds any missing columns to an existing database without losing its rows. Engineers call this a schema migration.
+
+The second was stranger. The Message-ID column on the board came back empty. A small live experiment showed why: Monday quietly deletes text that looks like an HTML tag, and email Message-IDs look like <abc@host>. The board now shows the ID without the angle brackets, while our database keeps the exact original.
+
+Lesson: mocked tests prove your logic; only a real run proves your assumptions about the world. That is why every part ends with a live check.
+
+What to say: "Mocked tests passed, but the live run found two things no mock could: an old database missing a new column, and Monday silently blanking text that looks like HTML. I fixed both and added tests for them."
+
+## Part 4, reading the real board
+
+The board showed the three seed emails with every column filled: status, urgency, sentiment, category, requester, Message-ID, received time, confidence, summary and the AI draft reply. One detail looked wrong at first: the STOP email showed "Needs review" instead of "Escalated", with no opt_out flag. That is correct behaviour, not a bug. Those three emails were triaged in Part 2, before the policy rules existed, and /sync pushes what is stored; it does not re-run the AI or the rules. The rules run once, at triage time. To see the full Part 3 and Part 4 behaviour together, we re-run the seed on a fresh database.
+
+What to say if asked: "Sync is a pure copy of stored state to the board. Policy is applied at triage time, so changing the rules later does not silently rewrite old tickets."

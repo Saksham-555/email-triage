@@ -119,5 +119,15 @@ def test_clean_triage_needs_review():
 
 
 def test_failed_triage_needs_human():
-    result = apply_policy(email("unsubscribe me"), None, ALLOWED)
+    result = apply_policy(email("Why does the invoice show 120 leads?"), None, ALLOWED)
     assert (result.triage, result.review_status, result.flags) == (None, "Needs human", [])
+
+
+def test_failed_triage_still_flags_opt_out():
+    result = apply_policy(email("unsubscribe me"), None, ALLOWED)
+    assert (result.triage, result.review_status, result.flags) == (None, "Needs human", ["opt_out"])
+
+
+def test_failed_triage_ordinary_stop_words_not_flagged():
+    result = apply_policy(email("my leads stopped coming"), None, ALLOWED)
+    assert result.flags == []

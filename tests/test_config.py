@@ -31,12 +31,26 @@ def test_cost_from_price_table():
     assert PROFILES["kimi"].cost(1000, 200) == pytest.approx(0.004)
 
 
-def test_settings_load_and_repr_hides_keys():
+def test_settings_load_and_repr_hides_keys(monkeypatch):
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.slack.test/services/secret-path")
     settings = load_settings()
     assert settings.profile.name == "groq"
     assert settings.llm_api_key == "fake-groq-key"
+    assert (settings.monday_api_token, settings.monday_api_version) == ("fake-monday-token", "2026-10")
+    assert settings.slack_webhook_url == "https://hooks.slack.test/services/secret-path"
     text = repr(settings)
-    assert "fake-groq-key" not in text and "test-inbound-key" not in text
+    for secret in ("fake-groq-key", "test-inbound-key", "fake-monday-token", "secret-path"):
+        assert secret not in text
+
+
+def test_slack_webhook_optional():
+    assert load_settings().slack_webhook_url is None
+
+
+def test_missing_monday_token_raises(monkeypatch):
+    monkeypatch.delenv("MONDAY_API_TOKEN")
+    with pytest.raises(ConfigError, match="MONDAY_API_TOKEN"):
+        load_settings()
 
 
 def test_os_env_beats_dotenv(monkeypatch, tmp_path):

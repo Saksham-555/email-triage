@@ -31,7 +31,8 @@ def test_health_shows_profile_not_keys(client):
 
 
 @pytest.mark.parametrize("method,path", [
-    ("post", "/emails/inbound"), ("get", "/emails/1"), ("get", "/failed"), ("post", "/failed/1/retry")])
+    ("post", "/emails/inbound"), ("get", "/emails/1"), ("get", "/failed"), ("post", "/failed/1/retry"),
+    ("post", "/emails/1/sync")])
 @pytest.mark.parametrize("key", [None, "wrong-key"])
 def test_api_key_enforced(client, fake_llm, method, path, key):
     headers = {"X-API-Key": key} if key else {}
@@ -53,7 +54,7 @@ def test_happy_path_saves_and_returns_all_fields(client, fake_llm):
     assert resp.status_code == 200
     data = resp.json()
     assert set(data) == {"ticket_id", "message_id", "status", "attempts", "triage", "review_status",
-                         "flags", "error"}
+                         "flags", "error", "monday_item_id"}
     assert (data["status"], data["attempts"], data["review_status"], data["flags"], data["error"]) == (
         "triaged", 1, "Needs review", [], None)
     assert data["triage"]["category"] == "billing"

@@ -47,6 +47,9 @@ class Settings:
     db_path: str
     company_name: str
     allowed_link_domains: tuple[str, ...]
+    monday_api_token: str = field(repr=False)
+    monday_api_version: str
+    slack_webhook_url: str | None = field(repr=False)
 
 
 def _required(name: str) -> str:
@@ -71,6 +74,9 @@ def load_settings() -> Settings:
         db_path=os.environ.get("ET_DB_PATH", "triage.db"),
         company_name=os.environ.get("ET_COMPANY_NAME", "Support Team"),
         allowed_link_domains=tuple(d.strip().lower() for d in domains.split(",") if d.strip()),
+        monday_api_token=_required("MONDAY_API_TOKEN"),
+        monday_api_version=os.environ.get("MONDAY_API_VERSION", "2026-10").strip(),
+        slack_webhook_url=os.environ.get("SLACK_WEBHOOK_URL", "").strip() or None,
     )
 
 

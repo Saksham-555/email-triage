@@ -8,3 +8,4 @@ REVIEW.md
 outbox/
 evals/results/
 .claude/settings.local.json
+board_config.json

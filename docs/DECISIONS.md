@@ -79,3 +79,15 @@ Each entry: what we chose, what else we considered, why, and the trade-off. Newe
 - Considered: smarter rules or asking a second AI to judge the draft.
 - Why: simple phrase rules are predictable, fast, free and testable. A false alarm costs a human a minute; a missed promise or opt-out costs money or breaks compliance.
 - Trade-off: some safe drafts are escalated ("no results are guaranteed" contains "guaranteed"). Evals in Part 6 will show how often.
+
+## D16. Board created by a script, label IDs read from Monday (27 Nov)
+- Considered: building the board by hand in the browser.
+- Why: repeatable in one command, and Monday's label IDs do not follow screen order (on the real board Escalated = 2, Sent = 6, Rejected = 11). Reading them once avoids writing the wrong status.
+- Trade-off: board_config.json is per account, so it is gitignored and each person runs the script once.
+
+## D17. Save the Monday item ID immediately, and refresh rather than recreate (27 Nov)
+- Why: if a later step fails, a retry must not create a second item. An existing item is updated in place, and the draft column is only written when empty, so a human's edit is never overwritten.
+
+## D18. Message-ID shown without angle brackets on the board (27 Nov)
+- Found by: a live probe in Part 4. Monday stores an empty value for text that looks like an HTML tag.
+- Why: the board needs a readable ID; SQLite keeps the exact original, which is what dedupe uses.

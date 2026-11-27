@@ -1,14 +1,34 @@
 import json
 import os
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config
+from app import config, monday
 from app.llm import LLMResult
-from app.main import app, get_llm_client
+from app.main import Integrations, app, get_integrations, get_llm_client
+from app.monday import BoardConfig, MondayClient
 
 TEST_API_KEY = "test-inbound-key"
+TEST_MONDAY_TOKEN = "fake-monday-token"
+SLACK_URL = "https://hooks.slack.test/services/secret-path"
+
+COLUMN_KEYS = ["status", "category", "urgency", "sentiment", "requester", "message_id", "received",
+               "confidence", "summary", "draft", "flags", "sent_at", "error"]
+# Non-sequential label ids, as Monday may return them; code must never rely on order.
+TEST_BOARD = BoardConfig(
+    board_id="111", group_id="topics",
+    columns={key: f"col_{key}" for key in COLUMN_KEYS},
+    labels={
+        "status": {"Needs review": 0, "Approved": 1, "Sent": 2, "Rejected": 3, "Escalated": 4,
+                   "Needs human": 6, "Send failed": 101},
+        "urgency": {"low": 0, "medium": 1, "high": 2, "urgent": 7},
+        "sentiment": {"negative": 0, "neutral": 1, "positive": 3},
+        "category": {c: i + 1 for i, c in enumerate(
+            ["lead_quality", "appointments", "billing", "campaign_changes", "account_tech",
+             "compliance_consent", "cancellation", "other"])},
+    })
 
 
 def pytest_collection_modifyitems(config, items):
@@ -80,6 +100,11 @@ def test_env(request, monkeypatch, tmp_path):
     monkeypatch.setenv("ET_COMPANY_NAME", "Acme Leads")
     monkeypatch.setenv("ET_ALLOWED_LINK_DOMAINS", "vroommediagroup.com")
     monkeypatch.setenv("ET_TIMEOUT_SECONDS", "5")
+    monkeypatch.setenv("MONDAY_API_TOKEN", TEST_MONDAY_TOKEN)
+    monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
+    board_file = tmp_path / "board_config.json"
+    board_file.write_text(json.dumps(TEST_BOARD.__dict__))
+    monkeypatch.setattr(monday, "BOARD_CONFIG_PATH", str(board_file))
     config.get_settings.cache_clear()
     yield
     config.get_settings.cache_clear()
@@ -93,8 +118,59 @@ def fake_llm():
     app.dependency_overrides.clear()
 
 
+class FakeMonday:
+    """Monday API behind httpx.MockTransport. Records every request; `down` makes calls fail."""
+
+    def __init__(self):
+        self.requests: list[dict] = []
+        self.down = False
+        self.draft_text = ""  # what the item's draft column holds when read back
+        self.next_id = 500
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.requests.append({"headers": request.headers, "query": body["query"], "variables": body["variables"]})
+        if self.down:
+            raise httpx.ConnectError("monday is down")
+        query = body["query"]
+        if "create_item" in query:
+            self.next_id += 1
+            item = {"id": str(self.next_id), "url": f"https://acme.monday.com/boards/111/pulses/{self.next_id}"}
+            return httpx.Response(200, json={"data": {"create_item": item}})
+        if "items(" in query:
+            return httpx.Response(200, json={"data": {"items": [{"column_values": [{"text": self.draft_text}]}]}})
+        name = next(op for op in ("change_multiple_column_values", "create_update", "delete_item") if op in query)
+        return httpx.Response(200, json={"data": {name: {"id": "1"}}})
+
+    def ops(self, name: str) -> list[dict]:
+        return [r for r in self.requests if name in r["query"]]
+
+
+class FakeSlack:
+    def __init__(self):
+        self.posts: list[dict] = []
+        self.status = 200
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.posts.append({"url": str(request.url), "json": json.loads(request.content)})
+        return httpx.Response(self.status)
+
+
 @pytest.fixture
-def client(fake_llm):
+def fake_monday():
+    return FakeMonday()
+
+
+@pytest.fixture
+def fake_slack():
+    return FakeSlack()
+
+
+@pytest.fixture
+def client(fake_llm, fake_monday, fake_slack):
+    integ = Integrations(MondayClient(TEST_MONDAY_TOKEN, "2026-10", 5, httpx.MockTransport(fake_monday.handler)),
+                         TEST_BOARD, httpx.Client(transport=httpx.MockTransport(fake_slack.handler)))
+    app.dependency_overrides[get_integrations] = lambda: integ
     with TestClient(app) as c:
         c.headers["X-API-Key"] = TEST_API_KEY
         yield c
