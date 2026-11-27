@@ -22,9 +22,14 @@ class TriageOutcome:
     latency_ms: int
 
 
+def _field(loc: tuple) -> str:
+    # An unknown key in loc was chosen by the model (extra_forbidden), so it is not echoed.
+    return str(loc[0]) if loc and loc[0] in Triage.model_fields else "output"
+
+
 def _describe(exc: ValidationError) -> str:
     # Field and message only; the input values would echo model output into logs and the DB.
-    return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'output'}: {e['msg']}" for e in exc.errors())
+    return "; ".join(f"{_field(e['loc'])}: {e['msg']}" for e in exc.errors())
 
 
 def run_triage(email: InboundEmail, client: LLMClient, profile: Profile, company: str) -> TriageOutcome:

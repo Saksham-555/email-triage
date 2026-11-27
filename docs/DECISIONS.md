@@ -61,3 +61,16 @@ Each entry: what we chose, what else we considered, why, and the trade-off. Newe
 - Considered: sending the whole email record; saving the raw invalid output for debugging.
 - Why: the address is not needed to classify the email, so it stays out of the prompt (less personal data sent to a third party). Error records keep only the field and the problem, so customer text does not spread into logs.
 - Trade-off: debugging a bad output needs a re-run rather than reading the saved text.
+
+## D13. A processing lease instead of "save as failed first" (27 Nov, from the Opus review)
+- Found by: Opus review finding 1. We had also noted it when reading the plan.
+- Problem: a new email was saved as "failed" before the AI call, so a retry could start while the first call was still running, paying twice.
+- Chosen: rows start as "processing" with a claim time. A retry may take a row only if it is "failed", or "processing" for more than 120 seconds (which means the first attempt crashed). One conditional database update does the claim, so two retries cannot both win.
+- Considered: a plain "processing" status (a crash would leave the row stuck forever), or ignoring it (fine for a demo, weak in an interview).
+- Trade-off: one more column and a time limit to choose. 120 seconds is four times the AI timeout.
+
+## D14. Review findings we chose not to fix (27 Nov)
+- 4 (httpx2 not in the stack list): not a code problem. It is installed with both SDKs and used for test transports. SPEC now says so.
+- 5 (a malformed provider response gives HTTP 500): the reviewer could not show any provider doing this. With the lease, the email is still saved and shows up in /failed after 120 seconds. Adding handling for unproven cases is the defensive code our standards forbid.
+- 6 (a bad ET_TIMEOUT_SECONDS gives an unclear error): it fails at startup, which is what we want; the message is just less friendly. Not worth code.
+- 7 (docs edited): those edits were made by the planner, not by Claude Code, which is allowed. A good example of why review findings need checking.

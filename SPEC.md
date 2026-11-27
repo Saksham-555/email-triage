@@ -22,7 +22,7 @@ Human edits draft and sets Status = Approved on the board
 ```
 
 ## Stack (only these)
-Python 3.12, fastapi, uvicorn, pydantic v2, anthropic (SDK), openai (SDK), httpx, python-dotenv, pytest, sqlite3 (stdlib). requirements.txt is pinned with pip freeze.
+Python 3.12, fastapi, uvicorn, pydantic v2, anthropic (SDK), openai (SDK), httpx, python-dotenv, pytest, sqlite3 (stdlib). httpx2 comes with both SDKs; it may be imported for the SDK http_client type and for MockTransport in tests. requirements.txt is pinned with pip freeze.
 
 ## Layout
 ```
@@ -98,7 +98,9 @@ Pure functions, applied after a valid Triage. They never rewrite the draft; they
 - Otherwise review_status "Needs review". A failed triage gets "Needs human".
 
 ## Storage (app/store.py)
-SQLite file ET_DB_PATH. Table `emails`: id, message_id UNIQUE, from_email, from_name, subject, body, thread_id, received_at, status (triaged | failed), attempts, triage_json, review_status, flags_json, error, tokens_in, tokens_out, cost_usd, latency_ms, model_profile, monday_item_id [Part 4], sent_at [Part 5], created_at. Later parts add tables `webhook_events` (trigger_uuid UNIQUE) and `outbox`.
+SQLite file ET_DB_PATH. Table `emails`: id, message_id UNIQUE, from_email, from_name, subject, body, thread_id, received_at, status (processing | triaged | failed), claimed_at, attempts, triage_json, review_status, flags_json, error, tokens_in, tokens_out, cost_usd, latency_ms, model_profile, monday_item_id [Part 4], sent_at [Part 5], created_at. Later parts add tables `webhook_events` (trigger_uuid UNIQUE) and `outbox`.
+
+Processing lease: a new email is inserted as `processing` with `claimed_at` = now before the LLM call. A retry claims a row with one conditional UPDATE that succeeds only if status is `failed`, or `processing` with claimed_at older than LEASE_SECONDS (120); if no row changes, return 409. GET /failed lists failed rows plus processing rows older than LEASE_SECONDS (a crash mid-call). This stops two retries running at once and still recovers crashed rows.
 
 ## API (app/main.py)
 - GET /health -> {"status": "ok", "model_profile": ...}. Never shows keys.

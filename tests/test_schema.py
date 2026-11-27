@@ -69,7 +69,16 @@ def test_stray_sub_reason_cleared_and_logged(caplog):
     with caplog.at_level(logging.WARNING, logger="app.schema"):
         t = Triage.model_validate(valid_triage(category="billing", sub_reason="duplicate"))
     assert t.sub_reason is None
-    assert "sub_reason cleared for category billing" in caplog.text
+    assert "sub_reason cleared" in caplog.text
+
+
+def test_stray_sub_reason_warning_has_no_model_output(caplog):
+    marker = "model_said_this"  # lower case: the validator lowercases the category
+    with caplog.at_level(logging.WARNING, logger="app.schema"):
+        with pytest.raises(ValidationError):
+            Triage.model_validate(valid_triage(category=marker, sub_reason=marker))
+    assert "sub_reason cleared" in caplog.text
+    assert marker not in caplog.text
 
 
 def test_stray_sub_reason_with_unknown_value_cleared_too():

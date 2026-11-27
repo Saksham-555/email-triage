@@ -3,7 +3,7 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 
 from app import store
 from app.config import Settings, get_settings
@@ -19,8 +19,11 @@ log = logging.getLogger("email_triage")
 async def lifespan(app: FastAPI):
     settings = get_settings()  # fails fast on a bad profile or missing key
     store.init_db(settings.db_path)
+    # One client for the app's lifetime so its connection pool is reused and closed on shutdown.
+    app.state.llm_client = make_client(settings.profile, settings.llm_api_key, settings.timeout_seconds)
     log.info("started with model profile %s", settings.profile.name)
     yield
+    app.state.llm_client.close()
 
 
 app = FastAPI(title="Email Triage", lifespan=lifespan)
@@ -33,8 +36,8 @@ def require_api_key(settings: SettingsDep, x_api_key: Annotated[str | None, Head
         raise HTTPException(status_code=401, detail="invalid or missing X-API-Key")
 
 
-def get_llm_client(settings: SettingsDep) -> LLMClient:
-    return make_client(settings.profile, settings.llm_api_key, settings.timeout_seconds)
+def get_llm_client(request: Request) -> LLMClient:
+    return request.app.state.llm_client
 
 
 ClientDep = Annotated[LLMClient, Depends(get_llm_client)]
@@ -102,7 +105,7 @@ def retry(ticket_id: int, settings: SettingsDep, client: ClientDep) -> dict:
     record = store.get(settings.db_path, ticket_id)
     if record is None:
         raise HTTPException(status_code=404, detail="ticket not found")
-    if record["status"] != "failed":
-        raise HTTPException(status_code=409, detail="only failed tickets can be retried")
+    if not store.claim_retry(settings.db_path, ticket_id):
+        raise HTTPException(status_code=409, detail="ticket is not failed or is still being processed")
     email = InboundEmail.model_validate(record)
     return _triage_and_save(settings, client, ticket_id, email)

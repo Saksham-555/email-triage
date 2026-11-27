@@ -1,7 +1,7 @@
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.schema import InboundEmail
 from app.triage import TriageOutcome
@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS emails (
     thread_id TEXT,
     received_at TEXT,
     status TEXT NOT NULL,
+    claimed_at TEXT,
     attempts INTEGER NOT NULL DEFAULT 0,
     triage_json TEXT,
     review_status TEXT,
@@ -31,8 +32,19 @@ CREATE TABLE IF NOT EXISTS emails (
 )
 """
 
-# A claimed row starts as failed, so a crash during the LLM call leaves it in /failed for retry.
+# A claimed row is "processing" until its outcome is saved. If the process dies mid-call, the row
+# shows in /failed and can be retried once its claim is older than LEASE_SECONDS.
+LEASE_SECONDS = 120
 PENDING_ERROR = "triage did not complete"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _lease_cutoff() -> str:
+    # ISO strings in UTC compare correctly as text.
+    return (datetime.now(timezone.utc) - timedelta(seconds=LEASE_SECONDS)).isoformat()
 
 
 def _connect(db_path: str) -> sqlite3.Connection:
@@ -49,18 +61,28 @@ def init_db(db_path: str) -> None:
 def claim(db_path: str, email: InboundEmail, model_profile: str) -> int | None:
     """Insert the email before any LLM call. Returns the new id, or None if message_id already exists."""
     received = email.received_at.isoformat() if email.received_at else None
+    now = _now()
     try:
         with closing(_connect(db_path)) as conn, conn:
             cur = conn.execute(
                 "INSERT INTO emails (message_id, from_email, from_name, subject, body, thread_id, received_at,"
-                " status, error, review_status, model_profile, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, 'failed', ?, 'Needs human', ?, ?)",
+                " status, claimed_at, error, review_status, model_profile, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 'processing', ?, ?, 'Needs human', ?, ?)",
                 (email.message_id, email.from_email, email.from_name, email.subject, email.body,
-                 email.thread_id, received, PENDING_ERROR, model_profile,
-                 datetime.now(timezone.utc).isoformat()))
+                 email.thread_id, received, now, PENDING_ERROR, model_profile, now))
             return cur.lastrowid
     except sqlite3.IntegrityError:
         return None
+
+
+def claim_retry(db_path: str, ticket_id: int) -> bool:
+    """Claim a failed or stuck row for retry in one UPDATE, so only one caller can win."""
+    with closing(_connect(db_path)) as conn, conn:
+        cur = conn.execute(
+            "UPDATE emails SET status = 'processing', claimed_at = ? WHERE id = ?"
+            " AND (status = 'failed' OR (status = 'processing' AND claimed_at < ?))",
+            (_now(), ticket_id, _lease_cutoff()))
+        return cur.rowcount == 1
 
 
 def save_outcome(db_path: str, ticket_id: int, outcome: TriageOutcome, review_status: str,
@@ -91,7 +113,9 @@ def get_by_message_id(db_path: str, message_id: str) -> dict | None:
 
 def list_failed(db_path: str) -> list[dict]:
     with closing(_connect(db_path)) as conn:
-        rows = conn.execute("SELECT * FROM emails WHERE status = 'failed' ORDER BY id").fetchall()
+        rows = conn.execute(
+            "SELECT * FROM emails WHERE status = 'failed' OR (status = 'processing' AND claimed_at < ?)"
+            " ORDER BY id", (_lease_cutoff(),)).fetchall()
     return [_to_dict(r) for r in rows]
 
 

@@ -52,7 +52,8 @@ class Triage(BaseModel):
             return data
         category = str(data.get("category", "")).lower()
         if category != "lead_quality" and data.get("sub_reason") is not None:
-            log.warning("sub_reason cleared for category %s", category)
+            # No values here: category and sub_reason are model output.
+            log.warning("sub_reason cleared because category is not lead_quality")
             data = {**data, "sub_reason": None}
         return data
 

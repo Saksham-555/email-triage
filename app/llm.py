@@ -29,6 +29,8 @@ class LLMResult:
 class LLMClient(Protocol):
     def complete(self, system: str, messages: list[dict]) -> LLMResult: ...
 
+    def close(self) -> None: ...
+
 
 def _short_error(exc: Exception) -> str:
     # Status code and class only: provider error bodies can echo the request content.
@@ -59,6 +61,9 @@ class AnthropicClient:
                          tokens_in=resp.usage.input_tokens, tokens_out=resp.usage.output_tokens,
                          latency_ms=latency_ms)
 
+    def close(self) -> None:
+        self.client.close()
+
 
 class OpenAIClient:
     def __init__(self, profile: Profile, api_key: str, timeout: float,
@@ -86,6 +91,9 @@ class OpenAIClient:
                          stop_reason="refusal" if refused else choice.finish_reason,
                          tokens_in=resp.usage.prompt_tokens, tokens_out=resp.usage.completion_tokens,
                          latency_ms=latency_ms)
+
+    def close(self) -> None:
+        self.client.close()
 
 
 def make_client(profile: Profile, api_key: str, timeout: float) -> LLMClient:

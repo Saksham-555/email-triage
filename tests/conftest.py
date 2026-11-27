@@ -46,18 +46,23 @@ def ok_result(**overrides) -> LLMResult:
 
 
 class FakeLLMClient:
-    """Returns scripted results in order; an Exception in the script is raised instead."""
+    """Returns scripted results in order. An Exception in the script is raised; a function is called
+    and its return value used, so a test can act while a call is in flight."""
 
     def __init__(self, *script):
         self.script = list(script)
         self.calls: list[list[dict]] = []
+        self.closed = False
 
     def complete(self, system, messages):
         self.calls.append([dict(m) for m in messages])
         item = self.script.pop(0)
         if isinstance(item, Exception):
             raise item
-        return item
+        return item() if callable(item) else item
+
+    def close(self):
+        self.closed = True
 
 
 @pytest.fixture(autouse=True)

@@ -1,13 +1,15 @@
+import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config
+from app import config, main, store
 from app.config import ConfigError
 from app.llm import LLMError
 from app.main import app
-from tests.conftest import TEST_API_KEY, llm_result, ok_result
+from tests.conftest import TEST_API_KEY, FakeLLMClient, llm_result, ok_result, valid_triage
 
 EMAIL = {"message_id": "<abc@example.com>", "from_email": "client@example.com", "from_name": "Dana",
          "subject": "Invoice", "body": "Why does the invoice show 120 leads?"}
@@ -137,6 +139,88 @@ def test_retry_triaged_ticket_is_409(client, fake_llm):
 
 def test_retry_unknown_ticket_is_404(client):
     assert client.post("/failed/999/retry").status_code == 404
+
+
+def test_two_retries_on_same_ticket_run_triage_once(client, fake_llm):
+    fake_llm.script = [LLMError("APITimeoutError")]
+    ticket_id = client.post("/emails/inbound", json=EMAIL).json()["ticket_id"]
+    second = {}
+
+    def second_retry_while_first_in_flight():
+        second["resp"] = client.post(f"/failed/{ticket_id}/retry")
+        return ok_result()
+
+    fake_llm.script = [second_retry_while_first_in_flight, ok_result()]
+    first = client.post(f"/failed/{ticket_id}/retry")
+    assert (first.status_code, first.json()["status"]) == (200, "triaged")
+    assert second["resp"].status_code == 409
+    assert len(fake_llm.calls) == 2  # inbound + one retry
+    assert db_row(ticket_id)["attempts"] == 2
+
+
+def crash_mid_call(client, fake_llm) -> int:
+    """Simulates the process dying during the LLM call: the row is left as it was claimed."""
+    fake_llm.script = [RuntimeError("crash")]
+    with pytest.raises(RuntimeError):
+        client.post("/emails/inbound", json=EMAIL)
+    return store.get_by_message_id(config.get_settings().db_path, EMAIL["message_id"])["id"]
+
+
+def backdate_claim(ticket_id: int, seconds: int) -> None:
+    claimed = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
+    conn = sqlite3.connect(config.get_settings().db_path)
+    with conn:
+        conn.execute("UPDATE emails SET claimed_at = ? WHERE id = ?", (claimed, ticket_id))
+    conn.close()
+
+
+def test_stuck_processing_row_listed_in_failed_and_retryable(client, fake_llm):
+    ticket_id = crash_mid_call(client, fake_llm)
+    assert db_row(ticket_id)["status"] == "processing"
+    backdate_claim(ticket_id, store.LEASE_SECONDS + 1)
+    assert [r["id"] for r in client.get("/failed").json()] == [ticket_id]
+    fake_llm.script = [ok_result()]
+    resp = client.post(f"/failed/{ticket_id}/retry")
+    assert (resp.status_code, resp.json()["status"]) == (200, "triaged")
+    assert client.get("/failed").json() == []
+
+
+def test_fresh_processing_row_cannot_be_retried(client, fake_llm):
+    ticket_id = crash_mid_call(client, fake_llm)
+    backdate_claim(ticket_id, store.LEASE_SECONDS - 10)
+    assert client.get("/failed").json() == []
+    assert client.post(f"/failed/{ticket_id}/retry").status_code == 409
+    assert len(fake_llm.calls) == 1
+    assert db_row(ticket_id)["status"] == "processing"
+
+
+def test_no_model_output_in_saved_error_or_logs(client, fake_llm, caplog):
+    marker = "model_said_this"  # lower case: the schema lowercases enum values
+    fake_llm.script = [llm_result(f"{marker} {{"),
+                       llm_result(json.dumps({**valid_triage(category=marker, sub_reason=marker), marker: 1}))]
+    data = client.post("/emails/inbound", json=EMAIL).json()
+    assert data["status"] == "failed"
+    assert marker not in data["error"]
+    assert marker not in db_row(data["ticket_id"])["error"]
+    assert marker not in caplog.text
+
+
+def test_llm_client_built_once_and_closed_on_shutdown(monkeypatch):
+    built = []
+
+    def fake_make_client(*args):
+        built.append(FakeLLMClient(ok_result(), ok_result()))
+        return built[-1]
+
+    monkeypatch.setattr(main, "make_client", fake_make_client)
+    with TestClient(app) as c:
+        c.headers["X-API-Key"] = TEST_API_KEY
+        c.post("/emails/inbound", json=EMAIL)
+        c.post("/emails/inbound", json={**EMAIL, "message_id": "<two@example.com>"})
+        assert len(built) == 1
+        assert len(built[0].calls) == 2
+        assert not built[0].closed
+    assert built[0].closed
 
 
 def test_logs_have_no_body_or_address(client, fake_llm, caplog):

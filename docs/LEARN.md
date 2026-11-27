@@ -93,3 +93,19 @@ When we ran the live tests, both Kimi and Groq answered "401 Unauthorized", whic
 Two lessons. First, a failure is not always in the code you are testing; here it was in the test setup. Second, this is the debugging rule from the course working as intended: reproduce the problem, find the real cause with evidence, fix that cause, and prove the fix. Guessing would have led to regenerating keys that were never broken.
 
 What to say: "My first live test failed with 401s. Instead of assuming the keys were bad, I traced it to the test setup injecting fake keys, fixed that, and proved both providers work."
+
+## Part 2, reviewing the review
+
+Opus read every change Sonnet made and reported seven findings: none high, two medium, five low. The course rule is to treat each finding as a claim, not a fact, and to check the evidence before changing code. Here is how we sorted them.
+
+We fixed three. The first medium finding was real and we had spotted it ourselves while reading the plan: a retry could start while the first AI call was still running, and pay twice. The fix is a lease. When the service starts working on an email it marks it "processing" and writes down the time. A retry is only allowed if the email failed, or if it has been "processing" for more than two minutes, which can only mean the first attempt crashed. The claim is one database command that either succeeds or changes nothing, so two retries can never both win. The second medium finding was that a new connection to the AI provider was opened on every request and never closed; under load that wastes connections, so the client is now built once at startup and closed at shutdown. The third was a log line that printed a value straight from the AI's answer, which breaks our own rule that model output never goes into logs.
+
+We skipped four, each with a reason. One was about a library missing from the spec's list; it comes with the SDKs, so we updated the spec instead of the code. One was about a provider sending a strange empty answer; the reviewer could not show that any provider does this, and with the lease the email is still saved and recoverable, so extra code would be guessing. One was about an unfriendly error message for a bad setting at startup, which still stops the app as it should. And one flagged edits to the docs as rule-breaking, but those edits were made by us, not by Claude Code, so it was simply wrong. A confident reviewer is not always a correct reviewer.
+
+What to say: "Every change got an independent review by a stronger model. I verified each finding, fixed the three that were real, including a double-processing race that I solved with a lease, and wrote down why I skipped the rest."
+
+## Part 2, the fixes and a bonus catch
+
+Claude Code fixed the three findings and, as asked, first wrote a test for each that failed before the fix and passed after. That is the proof that the problem was real and is now gone. One of the new tests, the one checking that no AI output ends up in the saved error text, found a fourth problem nobody had listed: if the AI added an unexpected field name, that name was copied into the saved error. Now only known field names are mentioned. This shows why writing a test for the rule ("no model output in errors") is stronger than fixing the one case someone reported: the test checks the rule everywhere.
+
+What to say: "Each review fix came with a test that failed before and passed after. One of those tests caught a second leak the reviewer had missed."
