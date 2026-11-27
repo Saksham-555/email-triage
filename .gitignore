@@ -1,0 +1,10 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.review/
+REVIEW.md
+*.db
+outbox/
+evals/results/
+.claude/settings.local.json

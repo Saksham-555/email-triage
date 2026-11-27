@@ -1,0 +1,53 @@
+# Decision log
+
+Each entry: what we chose, what else we considered, why, and the trade-off. Newest at the bottom.
+
+## D1. Build AI email support triage into Monday.com (27 Nov)
+- Considered: speed-to-lead engine on a CRM, a lead quality gate, an appointment reply handler, a weekly report writer.
+- Why: Garrett named two of his three 90-day goals on the screening call: an AI system for email support tickets and a Monday.com integration. One demo covers both.
+- Trade-off: more new code to learn than extending lead-qualifier, in about three days.
+
+## D2. Categories come from how lead vendors work, not from Vroom's real inbox (27 Nov)
+- Considered: generic helpdesk categories (bug, feature, question).
+- Why: Vroom sells exclusive leads and booked appointments to insurance agents and financial advisors. In that industry, support is mostly about bad-lead replacements, no-shows, billing and campaign changes. Vroom's site publishes no return policy, so these come from industry patterns (EverQuote, MediaAlpha, Hometown Quotes return policies).
+- Trade-off: they are a guess. Ask Garrett in the interview whether they match his inbox. Categories are one list in code, so changing them is easy.
+
+## D3. Demo inbox is a JSON POST endpoint, not a real mailbox (27 Nov)
+- Considered: Gmail API (push or polling), IMAP, Postmark, Mailgun, Cloudflare Email Workers, an n8n Gmail trigger.
+- Why: every real option needs OAuth or DNS and adds ways for a live demo to break. SendGrid's free plan has ended and Postmark inbound needs a paid plan. A JSON endpoint is a clean seam: any of those sources can post to it later.
+- Trade-off: the demo does not show a real inbox. Production path: Gmail API if the inbox is Google Workspace.
+
+## D4. Models chosen by profile in .env: kimi and groq for now (27 Nov)
+- Considered: Claude and Grok only, OpenRouter free models.
+- Why: the job targets Claude and Grok, but there is no API credit for either. Kimi uses the Anthropic API format, so the same code runs on Claude with a profile change. Groq gpt-oss-20b supports strict JSON, is very fast and cheap. No free Grok has been live on OpenRouter since July 2026, and its free tier allows only 50 requests a day.
+- Trade-off: the demo does not show a real Claude or Grok run. Say so honestly and show that the switch is one line.
+
+## D5. One LLM call with one combined schema (27 Nov)
+- Considered: a cheap model classifies, then a stronger model drafts.
+- Why: for one email the split saves little and adds a round trip. Start simple, measure with evals, split only if drafts are weak.
+- Trade-off: the draft quality is limited to the one model.
+
+## D6. SQLite is the system of record, Monday is the screen (27 Nov)
+- Considered: Monday as the only store.
+- Why: every email, including failures, must be saved even if Monday or the LLM is down. SQLite gives a UNIQUE constraint on message_id for dedupe, which Monday cannot guarantee.
+- Trade-off: two places hold ticket data; Monday is synced from SQLite.
+
+## D7. A human approves every reply (27 Nov)
+- Considered: auto-send low-risk replies.
+- Why: replies go to financial-services clients. A wrong promise (refund, credit, results) costs money or breaks compliance. Prompt injection cannot be fully prevented, so the approval gate is the real safety control.
+- Trade-off: slower replies. Later, very safe categories could be auto-sent once evals prove it.
+
+## D8. Policy rules live in code, not only in the prompt (27 Nov)
+- Considered: trusting the prompt alone.
+- Why: prompts are followed most of the time, not always. Simple code checks (opt-out words, promise words, unknown links) are predictable and testable.
+- Trade-off: rule lists need maintenance.
+
+## D9. Triage runs inside the request (27 Nov)
+- Considered: a background task or a job queue.
+- Why: the demo shows the JSON result straight away, and tests stay simple.
+- Trade-off: a slow model slows the request. Production change: queue plus workers.
+
+## D10. Monday webhook security: URL secret plus re-fetch (27 Nov)
+- Considered: trusting the webhook payload.
+- Why: webhooks created with a personal token are not signed. So the URL carries a secret, and the code re-reads the item from the Monday API before sending. A conditional database update makes sure a reply is sent at most once, even though Monday retries webhooks for 30 minutes.
+- Trade-off: the secret is in the URL. Production: a monday app with a signed JWT.
