@@ -109,3 +109,17 @@ What to say: "Every change got an independent review by a stronger model. I veri
 Claude Code fixed the three findings and, as asked, first wrote a test for each that failed before the fix and passed after. That is the proof that the problem was real and is now gone. One of the new tests, the one checking that no AI output ends up in the saved error text, found a fourth problem nobody had listed: if the AI added an unexpected field name, that name was copied into the saved error. Now only known field names are mentioned. This shows why writing a test for the rule ("no model output in errors") is stronger than fixing the one case someone reported: the test checks the rule everywhere.
 
 What to say: "Each review fix came with a test that failed before and passed after. One of those tests caught a second leak the reviewer had missed."
+
+## Part 3, the policy rules
+
+After the AI answers, a few plain rules run in code. They never change the draft reply; they only decide how carefully a human must look at it, by setting a review status and adding flags.
+
+The opt-out rule looks for whole phrases like "unsubscribe", "opt out", "do not contact", "remove me" or "stop texting", or an email that says only "STOP". If it finds one, the ticket becomes compliance_consent and urgent, whatever the AI said. Whole phrases matter: "my leads stopped coming" and "please stop by our office" must not count as opt-outs, and there are tests that prove they do not. This rule exists because in US lead generation an ignored opt-out is a legal risk (the TCPA and CAN-SPAM rules), so we do not leave it to the AI's judgement alone.
+
+The escalation rule sends a ticket to "Escalated" when the AI suspects a prompt injection, when it is less than 60 percent sure of the category, when the category is compliance or cancellation, or when any flag is raised.
+
+The draft checks look for promise words ("we will refund", "guaranteed"), return-on-investment claims, and any link to a website that is not on the allowed list. Subdomains of allowed sites pass, and look-alike addresses do not.
+
+These rules are deliberately cautious. A careful sentence like "no results are guaranteed" will still be flagged because it contains "guaranteed". That is a false positive, and we accept it: the cost is a human reading one more draft, while the cost of missing a real promise to a financial-services client is much higher.
+
+What to say: "The AI drafts, but plain code enforces the rules that matter legally, like opt-outs and no promises. The rules are cautious on purpose; a false alarm costs a minute of review, a missed promise costs money."

@@ -74,3 +74,8 @@ Each entry: what we chose, what else we considered, why, and the trade-off. Newe
 - 5 (a malformed provider response gives HTTP 500): the reviewer could not show any provider doing this. With the lease, the email is still saved and shows up in /failed after 120 seconds. Adding handling for unproven cases is the defensive code our standards forbid.
 - 6 (a bad ET_TIMEOUT_SECONDS gives an unclear error): it fails at startup, which is what we want; the message is just less friendly. Not worth code.
 - 7 (docs edited): those edits were made by the planner, not by Claude Code, which is allowed. A good example of why review findings need checking.
+
+## D15. Cautious policy rules, accepting false positives (27 Nov)
+- Considered: smarter rules or asking a second AI to judge the draft.
+- Why: simple phrase rules are predictable, fast, free and testable. A false alarm costs a human a minute; a missed promise or opt-out costs money or breaks compliance.
+- Trade-off: some safe drafts are escalated ("no results are guaranteed" contains "guaranteed"). Evals in Part 6 will show how often.

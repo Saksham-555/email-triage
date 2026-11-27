@@ -96,6 +96,23 @@ def test_transport_error_saved_and_service_keeps_working(client, fake_llm):
     assert client.get("/health").status_code == 200
 
 
+def test_opt_out_override_saved_and_escalated(client, fake_llm):
+    fake_llm.script = [ok_result(category="lead_quality", sub_reason="duplicate", urgency="low")]
+    data = client.post("/emails/inbound", json={**EMAIL, "body": "STOP"}).json()
+    assert (data["status"], data["review_status"], data["flags"]) == ("triaged", "Escalated", ["opt_out"])
+    stored = client.get(f"/emails/{data['ticket_id']}").json()
+    assert (stored["triage"]["category"], stored["triage"]["urgency"]) == ("compliance_consent", "urgent")
+    assert (stored["review_status"], stored["flags"]) == ("Escalated", ["opt_out"])
+
+
+def test_draft_flags_saved_and_draft_unchanged(client, fake_llm):
+    draft = "We guarantee 10 more leads: https://evil.com/claim"
+    fake_llm.script = [ok_result(draft_reply=draft)]
+    data = client.post("/emails/inbound", json=EMAIL).json()
+    assert (data["review_status"], data["flags"]) == ("Escalated", ["promise_language", "unknown_link"])
+    assert data["triage"]["draft_reply"] == draft
+
+
 def test_get_email_returns_record(client, fake_llm):
     fake_llm.script = [ok_result()]
     ticket_id = client.post("/emails/inbound", json=EMAIL).json()["ticket_id"]

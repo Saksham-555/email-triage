@@ -1,0 +1,68 @@
+"""Policy rules applied in code after a valid Triage. Pure functions: they never change the draft."""
+import re
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from app.schema import InboundEmail, Triage
+
+LOW_CONFIDENCE = 0.6
+ESCALATE_CATEGORIES = {"compliance_consent", "cancellation"}
+
+# Whole phrases only (word boundaries), so "leads stopped coming" or "stop by our office" do not match.
+_OPT_OUT = re.compile(
+    r"\b(?:unsubscribe|opt[\s-]+out|do\s+not\s+(?:call|contact|email)|remove\s+me"
+    r"|stop\s+(?:texting|calling|emailing))\b",
+    re.IGNORECASE)
+_JUST_STOP = re.compile(r"stop[.!]*", re.IGNORECASE)
+_PROMISE = re.compile(
+    r"\b(?:we\s+will\s+refund|refund\s+has\s+been|credit\s+has\s+been\s+applied|guaranteed|we\s+guarantee"
+    r"|you\s+will\s+earn)\b",
+    re.IGNORECASE)
+_ROI = re.compile(
+    r"\bROI\b|\breturn\s+on\s+(?:your\s+)?investment\b|\d+(?:\.\d+)?\s*(?:%|percent)\s+(?:return|roi)\b",
+    re.IGNORECASE)
+_LINK = re.compile(r"https?://[^\s<>\"'()\[\]]+", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class PolicyResult:
+    triage: Triage | None
+    review_status: str
+    flags: list[str]
+
+
+def is_opt_out(email: InboundEmail) -> bool:
+    return bool(_JUST_STOP.fullmatch(email.body) or _OPT_OUT.search(email.subject) or _OPT_OUT.search(email.body))
+
+
+def _domain_allowed(url: str, allowed_domains: tuple[str, ...]) -> bool:
+    host = (urlsplit(url).hostname or "").rstrip(".")
+    return bool(host) and any(host == d or host.endswith("." + d) for d in allowed_domains)
+
+
+def draft_flags(draft: str, allowed_domains: tuple[str, ...]) -> list[str]:
+    flags = []
+    if _PROMISE.search(draft):
+        flags.append("promise_language")
+    if _ROI.search(draft):
+        flags.append("roi_claim")
+    if any(not _domain_allowed(url, allowed_domains) for url in _LINK.findall(draft)):
+        flags.append("unknown_link")
+    return flags
+
+
+def apply_policy(email: InboundEmail, triage: Triage | None, allowed_domains: tuple[str, ...]) -> PolicyResult:
+    if triage is None:
+        return PolicyResult(None, "Needs human", [])
+    flags = []
+    if is_opt_out(email):
+        triage = triage.model_copy(update={"category": "compliance_consent", "urgency": "urgent",
+                                           "sub_reason": None})
+        flags.append("opt_out")
+    if triage.injection_suspected:
+        flags.append("injection_suspected")
+    if triage.confidence < LOW_CONFIDENCE:
+        flags.append("low_confidence")
+    flags += draft_flags(triage.draft_reply, allowed_domains)
+    escalate = bool(flags) or triage.category in ESCALATE_CATEGORIES
+    return PolicyResult(triage, "Escalated" if escalate else "Needs review", flags)

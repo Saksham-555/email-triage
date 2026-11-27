@@ -78,6 +78,7 @@ def test_env(request, monkeypatch, tmp_path):
     monkeypatch.setenv("ET_INBOUND_API_KEY", TEST_API_KEY)
     monkeypatch.setenv("ET_DB_PATH", str(tmp_path / "test.db"))
     monkeypatch.setenv("ET_COMPANY_NAME", "Acme Leads")
+    monkeypatch.setenv("ET_ALLOWED_LINK_DOMAINS", "vroommediagroup.com")
     monkeypatch.setenv("ET_TIMEOUT_SECONDS", "5")
     config.get_settings.cache_clear()
     yield

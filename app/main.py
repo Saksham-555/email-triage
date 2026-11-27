@@ -1,3 +1,4 @@
+import dataclasses
 import hmac
 import logging
 from contextlib import asynccontextmanager
@@ -8,8 +9,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from app import store
 from app.config import Settings, get_settings
 from app.llm import LLMClient, make_client
+from app.policy import apply_policy
 from app.schema import InboundEmail
-from app.triage import TriageOutcome, run_triage
+from app.triage import run_triage
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("email_triage")
@@ -44,11 +46,6 @@ ClientDep = Annotated[LLMClient, Depends(get_llm_client)]
 auth = [Depends(require_api_key)]
 
 
-def review_status_for(outcome: TriageOutcome) -> tuple[str, list[str]]:
-    # Part 3 replaces this with the policy rules.
-    return ("Needs review" if outcome.status == "triaged" else "Needs human"), []
-
-
 def _response(record: dict, status: str | None = None) -> dict:
     return {
         "ticket_id": record["id"],
@@ -64,8 +61,10 @@ def _response(record: dict, status: str | None = None) -> dict:
 
 def _triage_and_save(settings: Settings, client: LLMClient, ticket_id: int, email: InboundEmail) -> dict:
     outcome = run_triage(email, client, settings.profile, settings.company_name)
-    review_status, flags = review_status_for(outcome)
-    store.save_outcome(settings.db_path, ticket_id, outcome, review_status, flags, settings.profile.name)
+    policy = apply_policy(email, outcome.triage, settings.allowed_link_domains)
+    outcome = dataclasses.replace(outcome, triage=policy.triage)  # the opt-out override is what gets saved
+    store.save_outcome(settings.db_path, ticket_id, outcome, policy.review_status, policy.flags,
+                       settings.profile.name)
     log.info("ticket_id=%s status=%s attempts=%s latency_ms=%s tokens_in=%s tokens_out=%s cost_usd=%.6f",
              ticket_id, outcome.status, outcome.attempts, outcome.latency_ms, outcome.tokens_in,
              outcome.tokens_out, outcome.cost_usd)
