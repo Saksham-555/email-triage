@@ -47,3 +47,49 @@ What to say: "The spec, rules and change log are the project's memory, so I can 
 ## Why small parts
 
 Ed's most repeated lesson: never ask an agent to do everything at once. It goes off track, claims success it has not proven, and you cannot tell where a mistake came from. Each part here is small enough that if it fails you know where to look. Each one has success criteria written down in advance, so "done" means proven, not just claimed.
+
+## Part 2, planning: what we did and why
+
+We put Claude Code in plan mode and asked it to read CLAUDE.md and SPEC.md and write a plan for Part 2 only, without writing code. Plan mode means the agent can read and think but cannot change any file. This is the cheapest moment to catch a mistake: a wrong idea in a plan costs one sentence to fix, while the same idea in code costs time, tests and tokens.
+
+Claude Code then asked four questions. This is a good sign, because a good agent asks instead of guessing. Here is what we answered and why.
+
+The first question was what status a ticket should get before the policy rules exist. We chose a simple default: a successful ticket gets "Needs review" and a failed one gets "Needs human". Part 3 will later plug the real rules into that one spot, so nothing else has to change.
+
+The second question was whether to build the extra routes for reading one ticket, listing failed tickets and retrying a failed one. We said yes. They are small, and they let us show in the demo that a failed email is never lost: it waits in a failed list and can be replayed with one call.
+
+The third question was about the sub_reason field. Here we disagreed with Claude Code's own recommendation. It suggested treating a sub_reason on a billing email as an error and asking the AI again. We said no: that small mismatch does not break the ticket, so code simply clears it and writes a warning in the log. A second AI call costs money and time, and if the AI repeated the mismatch, a perfectly good ticket would end up in the failed list. Only real breaking errors deserve the retry. In the interview you can say: "I separate errors that break the ticket from noise that does not. Breaking errors get the retry, noise gets cleaned up and logged."
+
+The fourth question was whether Claude Code could run the seed script against the real AI. We said yes, with Groq, because it is free (about 1,000 requests a day on its free tier) and fast, and the run makes only three calls. Kimi is pay-as-you-go, so we keep it for the comparison in Part 6.
+
+## Part 2, reading the plan: four ideas worth knowing
+
+Save first, then call the AI. The plan writes the email into the database before it calls the AI. The database refuses a second row with the same Message-ID, so a duplicate email can never trigger a second, paid AI call, even if two copies arrive at the same moment. And if the server crashes during the AI call, the email is already saved and shows up in the failed list, ready to retry. The one small cost is that, for the few seconds while the AI is thinking, the email also appears in the failed list. For a demo that is fine; in production you would add a separate "processing" status.
+
+Two kinds of failure, two treatments. If the AI provider is down or times out, asking again straight away usually does not help, so the email is saved as failed with no retry. If the AI answered but the answer has the wrong shape, we ask once more and include the exact error, because the model can usually fix its own mistake when told what was wrong.
+
+Retry in one place only. The provider SDKs can retry on their own. The plan switches that off (max_retries=0) and a test proves it by counting the requests sent. If the SDK retried and our code also retried, one failure could turn into many calls. Engineers call this a retry storm.
+
+Constant-time key check. The key on our endpoints is compared with hmac.compare_digest. A normal comparison stops at the first wrong character, so in theory an attacker could measure response times and guess the key one character at a time. A constant-time comparison always takes the same time.
+
+## Permission modes in Claude Code
+
+Claude Code can ask before every file edit, accept file edits automatically, or run in auto mode, where it approves routine actions itself and still stops for risky ones. We chose auto mode for Part 2 because the plan was already approved, the project is committed in git so any change can be undone, and nothing in this project touches a live client system. Approving twenty file edits one by one would only teach us to click without reading, which Ed calls approval fatigue: it feels safe but is not. The real check comes afterwards, when we read the code, run the tests ourselves and let Opus review the changes.
+
+## Part 2, the build result
+
+Claude Code built the core in about six minutes and wrote 90 tests, all with fake AI and fake servers, so they run in seconds and cost nothing. Then it started the real server and ran the seed script against Groq. All three sample emails came back valid on the first try: the bad-leads email as lead_quality with sub-reason invalid_contact, the invoice email as billing, and the STOP email as compliance_consent and urgent. One real email used about 970 tokens in and 612 out, took 1.4 seconds and cost about $0.0003. Running the seed script a second time returned "duplicate" three times with no new AI calls, which proves the duplicate check.
+
+Claude Code also caught something we had not planned for. The Anthropic SDK quietly reads a setting called ANTHROPIC_BASE_URL if no address is given. Your Kimi launcher script sets that variable for Claude Code, so the claude profile could have sent requests to Moonshot by mistake. Now every profile states its own address. This is a good interview example of a bug that comes from the environment, not from the code.
+
+Two privacy choices are worth knowing. The sender's email address is not sent to the AI, because the AI does not need it to classify the email. And when the AI's answer fails validation, only the field name and the problem are saved, never the AI's text, so customer content does not leak into logs or the database.
+
+What to say: "The core is about 450 lines across seven small modules, with 90 behaviour tests. I verified it live on Groq: three emails, all valid first time, about a third of a cent in total, and a second run proved the dedupe."
+
+## Part 2, the first live test failure (a good debugging story)
+
+When we ran the live tests, both Kimi and Groq answered "401 Unauthorized", which means "your key is wrong". The keys were fine: Groq had just worked through the seed script. Claude Code traced the real cause. The normal tests use a shared setup step that puts fake keys in place, so they can never reach the internet by accident. That setup was also running for the live tests. Our config deliberately lets real environment variables win over the .env file, so the fake keys stayed in place and were sent to the providers. The fix was one small change: the setup now skips tests marked "live". Afterwards both live tests passed, and the normal suite still passed with the live tests skipped.
+
+Two lessons. First, a failure is not always in the code you are testing; here it was in the test setup. Second, this is the debugging rule from the course working as intended: reproduce the problem, find the real cause with evidence, fix that cause, and prove the fix. Guessing would have led to regenerating keys that were never broken.
+
+What to say: "My first live test failed with 401s. Instead of assuming the keys were bad, I traced it to the test setup injecting fake keys, fixed that, and proved both providers work."

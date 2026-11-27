@@ -51,3 +51,13 @@ Each entry: what we chose, what else we considered, why, and the trade-off. Newe
 - Considered: trusting the webhook payload.
 - Why: webhooks created with a personal token are not signed. So the URL carries a secret, and the code re-reads the item from the Monday API before sending. A conditional database update makes sure a reply is sent at most once, even though Monday retries webhooks for 30 minutes.
 - Trade-off: the secret is in the URL. Production: a monday app with a signed JWT.
+
+## D11. Every model profile sets its own base URL (27 Nov)
+- Found by: Claude Code during Part 2.
+- Why: the Anthropic SDK falls back to the ANTHROPIC_BASE_URL environment variable, which the Kimi launcher sets for Claude Code. Without an explicit address, the claude profile could silently send requests and keys to Moonshot.
+- Trade-off: none worth noting.
+
+## D12. The AI never sees the sender's address, and failed outputs are not stored (27 Nov)
+- Considered: sending the whole email record; saving the raw invalid output for debugging.
+- Why: the address is not needed to classify the email, so it stays out of the prompt (less personal data sent to a third party). Error records keep only the field and the problem, so customer text does not spread into logs.
+- Trade-off: debugging a bad output needs a re-run rather than reading the saved text.
