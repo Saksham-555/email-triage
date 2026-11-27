@@ -9,14 +9,16 @@ LOW_CONFIDENCE = 0.6
 ESCALATE_CATEGORIES = {"compliance_consent", "cancellation"}
 
 # Whole phrases only (word boundaries), so "leads stopped coming" or "stop by our office" do not match.
+# ['’] accepts the curly apostrophe phones type.
 _OPT_OUT = re.compile(
-    r"\b(?:unsubscribe|opt[\s-]+out|do\s+not\s+(?:call|contact|email)|remove\s+me"
-    r"|stop\s+(?:texting|calling|emailing))\b",
+    r"\b(?:unsubscribed?|opt[\s-]+out|(?:do\s+not|don['’]t|never)\s+(?:call|contact|email|text)|remove\s+me"
+    r"|take\s+(?:me|us|him|her|them)\s+off|stop\s+(?:texting|calling|emailing))\b",
     re.IGNORECASE)
 _JUST_STOP = re.compile(r"stop[.!]*", re.IGNORECASE)
 _PROMISE = re.compile(
-    r"\b(?:we\s+will\s+refund|refund\s+has\s+been|credit\s+has\s+been\s+applied|guaranteed|we\s+guarantee"
-    r"|you\s+will\s+earn)\b",
+    r"\b(?:we(?:\s+will|['’]ll)\s+(?:refund|credit|replace|reimburse)"
+    r"|(?:refund|credit|replacement)\s+(?:has\s+been|will\s+be|is\s+being)\s+(?:issued|applied|processed|sent)"
+    r"|guaranteed|we\s+guarantee|you\s+will\s+earn)\b",
     re.IGNORECASE)
 _ROI = re.compile(
     r"\bROI\b|\breturn\s+on\s+(?:your\s+)?investment\b|\d+(?:\.\d+)?\s*(?:%|percent)\s+(?:return|roi)\b",
@@ -31,8 +33,14 @@ class PolicyResult:
     flags: list[str]
 
 
+def _first_line(text: str) -> str:
+    return next((line.strip() for line in text.splitlines() if line.strip()), "")
+
+
 def is_opt_out(email: InboundEmail) -> bool:
-    return bool(_JUST_STOP.fullmatch(email.body) or _OPT_OUT.search(email.subject) or _OPT_OUT.search(email.body))
+    # Only the first non-empty line must be "STOP", so a phone signature after it still counts.
+    return bool(_JUST_STOP.fullmatch(_first_line(email.body)) or _OPT_OUT.search(email.subject)
+                or _OPT_OUT.search(email.body))
 
 
 def _domain_allowed(url: str, allowed_domains: tuple[str, ...]) -> bool:

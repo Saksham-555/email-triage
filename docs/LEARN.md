@@ -153,3 +153,27 @@ What to say: "Mocked tests passed, but the live run found two things no mock cou
 The board showed the three seed emails with every column filled: status, urgency, sentiment, category, requester, Message-ID, received time, confidence, summary and the AI draft reply. One detail looked wrong at first: the STOP email showed "Needs review" instead of "Escalated", with no opt_out flag. That is correct behaviour, not a bug. Those three emails were triaged in Part 2, before the policy rules existed, and /sync pushes what is stored; it does not re-run the AI or the rules. The rules run once, at triage time. To see the full Part 3 and Part 4 behaviour together, we re-run the seed on a fresh database.
 
 What to say if asked: "Sync is a pure copy of stored state to the board. Policy is applied at triage time, so changing the rules later does not silently rewrite old tickets."
+
+## Part 4, the full end-to-end run
+
+On a fresh database, the three seed emails went through the whole pipeline on Groq and landed on the real Monday board. Each AI call took 1.1 to 1.7 seconds and cost between $0.00016 and $0.00028. The bad-leads email became lead_quality and the invoice email became billing, both "Needs review". The STOP email became compliance_consent and urgent, was set to "Escalated", and fired the urgent alert: a WARNING line in the server log with the ticket number, category and a direct link to the Monday item.
+
+Two things worth noticing. First, the Monday step took about three seconds per email, longer than the AI itself, because it makes several API calls (create the item, post the update). In production this push would run in the background so the inbound request returns at once; it is a good "what I'd change" point.
+
+Second, the STOP email was escalated but did not get the opt_out flag. That is the rules and the AI covering different cases. Our phrase rule catches a sender opting themselves out ("unsubscribe", "remove me", a message that is just "STOP"). This email was different: an agent relaying that one of their leads said STOP ("asked us to never contact him again"). The rule does not look for "STOP" inside a sentence on purpose, because that would also match "my leads stopped coming". The AI understood the relay and chose compliance_consent with urgent, and the escalation rule then sent it to a human. So the safety net has two layers: fixed rules for the obvious cases, and the AI for the ones that need understanding. The eval set in Part 6 will include both kinds, so we can measure how often each layer catches them.
+
+What to say: "Rules catch the obvious opt-outs with no AI involved; the AI catches relayed ones like 'my lead said STOP'. Either way, anything compliance-related is escalated to a human."
+
+## Parts 3 and 4, the second Opus review
+
+Opus found nine issues: one high, six medium, two low. As before, we checked each one against the code before deciding.
+
+The high one was real and subtle. After a ticket is saved, the service pushes it to Monday and then sends the urgent alert. The code only caught Monday's own errors, so any other surprise in between, such as an email Message-ID with non-English characters (which cannot go into a web header) or a board item someone had deleted, would stop the request before the alert. An urgent opt-out could then sit unnoticed. The fix makes the alert run whatever happens in the push, and turns the Message-ID into a fixed-length code (a hash) before using it as the Idempotency-Key.
+
+Several medium findings followed one theme from Part 5's world: do important things exactly once and never overwrite people. Alerts are now claimed once per ticket, the same way the lease works. A push that half-finished (item created, columns not written) is now marked incomplete, so /sync can finish it. And a retry no longer resets a Status a human chose on the board.
+
+Two findings were about our rules missing real-world wording: opt-outs like "don't contact me", "take me off your list" or "STOP" followed by "Sent from my iPhone", and promises like "we'll refund". We added those phrasings. This is a reminder that phrase rules are never complete. That is why the evals matter, and why a human still approves every reply.
+
+We skipped two. Spotting web addresses written without "http" is unreliable and would flag ordinary text, and the human approval already covers that risk. And the one-time board setup script does not need to be all-or-nothing.
+
+What to say: "The second review found that an unexpected error could skip an urgent alert. I made the alert independent of the Monday push, made alerts and pushes exactly-once and repairable, and widened the opt-out and promise rules, with a test for every new phrasing."

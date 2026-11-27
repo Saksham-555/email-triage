@@ -1,4 +1,5 @@
 """Monday.com GraphQL client and the mapping from a stored ticket to board columns."""
+import hashlib
 import html
 import json
 import time
@@ -22,8 +23,8 @@ CREATE_ITEM = """mutation ($board: ID!, $group: String!, $name: String!, $values
 CHANGE_COLUMNS = """mutation ($board: ID!, $item: ID!, $values: JSON!) {
   change_multiple_column_values(board_id: $board, item_id: $item, column_values: $values,
                                 create_labels_if_missing: false) { id } }"""
-COLUMN_TEXT = """query ($item: ID!, $column: String!) {
-  items(ids: [$item]) { column_values(ids: [$column]) { text } } }"""
+COLUMN_TEXTS = """query ($item: ID!, $columns: [String!]) {
+  items(ids: [$item]) { column_values(ids: $columns) { id text } } }"""
 CREATE_UPDATE = """mutation ($item: ID!, $body: String!) { create_update(item_id: $item, body: $body) { id } }"""
 DELETE_ITEM = """mutation ($item: ID!) { delete_item(item_id: $item) { id } }"""
 
@@ -95,9 +96,11 @@ class MondayClient:
     def change_columns(self, board_id: str, item_id: str, values: dict) -> None:
         self.execute(CHANGE_COLUMNS, {"board": board_id, "item": item_id, "values": json.dumps(values)})
 
-    def column_text(self, item_id: str, column_id: str) -> str:
-        data, _ = self.execute(COLUMN_TEXT, {"item": item_id, "column": column_id})
-        return data["items"][0]["column_values"][0]["text"] or ""
+    def column_texts(self, item_id: str, column_ids: list[str]) -> dict[str, str]:
+        data, _ = self.execute(COLUMN_TEXTS, {"item": item_id, "columns": column_ids})
+        if not data["items"]:  # a human deleted the item on the board
+            raise MondayError("item not found")
+        return {c["id"]: c["text"] or "" for c in data["items"][0]["column_values"]}
 
     def create_update(self, item_id: str, body: str) -> None:
         self.execute(CREATE_UPDATE, {"item": item_id, "body": body})
@@ -141,13 +144,13 @@ def item_name(record: dict) -> str:
     return name[:255]
 
 
-def column_values(record: dict, board: BoardConfig, include_draft: bool = True) -> dict:
+def column_values(record: dict, board: BoardConfig, include_draft: bool = True,
+                  include_status: bool = True) -> dict:
     """All columns except Sent at (Part 5). Status and dropdown values use label ids."""
     col, labels = board.columns, board.labels
     triage = record["triage"]
     flags = record["flags"]
     values = {
-        col["status"]: {"index": labels["status"][record["review_status"]]},
         col["requester"]: {"email": record["from_email"], "text": record["from_name"] or record["from_email"]},
         # Monday silently empties text that looks like an HTML tag, such as <id@host>.
         col["message_id"]: record["message_id"].strip("<>"),
@@ -155,6 +158,8 @@ def column_values(record: dict, board: BoardConfig, include_draft: bool = True) 
         col["flags"]: ", ".join(flags) or None,
         col["error"]: record["error"],
     }
+    if include_status:
+        values[col["status"]] = {"index": labels["status"][record["review_status"]]}
     urgency = triage["urgency"] if triage else ("urgent" if "opt_out" in flags else None)
     if urgency:
         values[col["urgency"]] = {"index": labels["urgency"][urgency]}
@@ -176,19 +181,28 @@ def update_body(record: dict) -> str:
     return "<br>".join(html.escape(line) for line in lines)
 
 
+def create_key(message_id: str) -> str:
+    # Header values must be ASCII, and a Message-ID may not be.
+    return "create:" + hashlib.sha256(message_id.encode()).hexdigest()
+
+
 def push_ticket(client: MondayClient, board: BoardConfig, record: dict,
                 save_item_id: Callable[[str], None]) -> tuple[str, str | None]:
     """Create or refresh the ticket's item and post an Update. Returns (item_id, url or None)."""
     item_id, url, created_now = record["monday_item_id"], None, False
     if item_id is None:
         item_id, url, replayed = client.create_item(board.board_id, board.group_id, item_name(record),
-                                                    column_values(record, board), f"create:{record['message_id']}")
+                                                    column_values(record, board), create_key(record["message_id"]))
         save_item_id(item_id)  # saved at once, so a later failure cannot lead to a second item
         created_now = not replayed
     if not created_now:
-        # The item already existed (a retry, or a replayed create): refresh it, but keep a draft
-        # that a human has already typed.
-        keep_draft = bool(client.column_text(item_id, board.columns["draft"]).strip())
-        client.change_columns(board.board_id, item_id, column_values(record, board, include_draft=not keep_draft))
+        # The item already existed (a retry, or a replayed create): refresh it, but keep a draft a
+        # human typed and a Status a human set.
+        draft_col, status_col = board.columns["draft"], board.columns["status"]
+        texts = client.column_texts(item_id, [draft_col, status_col])
+        keep_draft = bool(texts[draft_col].strip())
+        keep_status = texts[status_col] not in ("", "Needs human")
+        client.change_columns(board.board_id, item_id, column_values(
+            record, board, include_draft=not keep_draft, include_status=not keep_status))
     client.create_update(item_id, update_body(record))
     return item_id, url

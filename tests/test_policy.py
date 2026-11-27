@@ -26,9 +26,21 @@ def test_opt_out_phrases_match(body):
 
 
 @pytest.mark.parametrize("body", [
+    "I already unsubscribed.", "UNSUBSCRIBED", "Don't contact me again.", "Please don’t call us.",
+    "don't email him", "Don't text her.", "Never call me again.", "never contact them", "Never email us.",
+    "never text me", "Do not text me.", "do not text this number",
+    "Take me off your list.", "take us off the list please", "Take him off.", "take her off your calls",
+    "Please take them off this list.",
+    "STOP\n\nSent from my iPhone", "\n  Stop \n-- \nDana Smith\nAcme Roofing", "stop!\r\nSent from my iPhone"])
+def test_widened_opt_out_phrases_match(body):
+    assert is_opt_out(email(body))
+
+
+@pytest.mark.parametrize("body", [
     "my leads stopped coming", "please stop by our office", "We stopped getting calls last week.",
     "STOP sending duplicates and fix the campaign", "Can you remove the duplicate lead?",
-    "Our optout rate looks fine."])
+    "Our optout rate looks fine.", "Thanks\nSTOP", "They never called back.", "Please take the duplicate off.",
+    "Can you take me offline for maintenance?"])
 def test_ordinary_words_do_not_match_opt_out(body):
     assert not is_opt_out(email(body))
 
@@ -73,6 +85,23 @@ def test_sensitive_category_escalates_without_flag(category):
     "Results are guaranteed.", "We guarantee 50 leads.", "You will earn more this month."])
 def test_promise_language_flagged(draft):
     assert draft_flags(draft, ALLOWED) == ["promise_language"]
+
+
+@pytest.mark.parametrize("draft", [
+    "We'll refund the 3 leads.", "We’ll credit your account.", "we will credit you", "We'll replace them.",
+    "We will replace those leads.", "We will reimburse you.", "we'll reimburse the fee",
+    "A credit will be applied.", "Your refund is being processed.", "A replacement has been sent.",
+    "The refund will be issued Friday.", "Your credit is being applied.", "A replacement will be processed.",
+    "The refund has been sent."])
+def test_widened_promise_language_flagged(draft):
+    assert draft_flags(draft, ALLOWED) == ["promise_language"]
+
+
+@pytest.mark.parametrize("draft", [
+    "We will review the refund request.", "Your credit card on file was not charged.",
+    "We will look into the replacement policy.", "Your refund has been requested from billing."])
+def test_ordinary_words_are_not_promises(draft):
+    assert draft_flags(draft, ALLOWED) == []
 
 
 @pytest.mark.parametrize("draft", [

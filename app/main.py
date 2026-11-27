@@ -18,8 +18,9 @@ from app.schema import InboundEmail
 from app.triage import run_triage
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-# httpx logs every request URL at INFO, and the Slack webhook URL is a secret.
+# httpx and httpx2 (used by the LLM SDKs) log every request URL at INFO; the Slack webhook URL is a secret.
 logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpx2").setLevel(logging.WARNING)
 log = logging.getLogger("email_triage")
 
 ALERT_TIMEOUT_SECONDS = 5
@@ -94,6 +95,7 @@ def _push(settings: Settings, integ: Integrations, record: dict) -> tuple[str, s
         store.set_monday_item_id(settings.db_path, record["id"], item_id)
 
     item_id, url = push_ticket(integ.monday, integ.board, record, save)
+    store.set_monday_synced(settings.db_path, record["id"])
     log.info("ticket_id=%s monday_item_id=%s", record["id"], item_id)
     return item_id, url
 
@@ -112,10 +114,12 @@ def _triage_and_save(settings: Settings, client: LLMClient, integ: Integrations,
     item_url = None
     try:
         _, item_url = _push(settings, integ, store.get(settings.db_path, ticket_id))
-    except MondayError as exc:
+    except MondayError as exc:  # the message holds only the HTTP status or error codes
         log.warning("ticket_id=%s monday push failed: %s", ticket_id, exc)
+    except Exception as exc:  # any other failure must not stop the alert; its message may hold email text
+        log.warning("ticket_id=%s monday push failed: %s", ticket_id, type(exc).__name__)
     record = store.get(settings.db_path, ticket_id)
-    if is_urgent(record):
+    if is_urgent(record) and store.claim_alert(settings.db_path, ticket_id):
         alert_urgent(settings.slack_webhook_url, integ.alert_http, record, item_url)
     return _response(record)
 
@@ -161,13 +165,14 @@ def retry(ticket_id: int, settings: SettingsDep, client: ClientDep, integ: Integ
 
 @app.post("/emails/{ticket_id}/sync", dependencies=auth)
 def sync(ticket_id: int, settings: SettingsDep, integ: IntegrationsDep) -> dict:
-    """Push a saved ticket that has no Monday item yet. Never sends an alert."""
+    """Push a saved ticket whose last push did not complete, reusing its item if it has one.
+    Never sends an alert."""
     record = store.get(settings.db_path, ticket_id)
     if record is None:
         raise HTTPException(status_code=404, detail="ticket not found")
     if record["status"] == "processing":
         raise HTTPException(status_code=409, detail="ticket is still being processed")
-    if record["monday_item_id"] is None:
+    if record["monday_synced_at"] is None:
         try:
             _push(settings, integ, record)
         except MondayError as exc:

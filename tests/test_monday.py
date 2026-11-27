@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import httpx
@@ -226,7 +227,25 @@ def test_new_ticket_creates_item_saves_id_and_posts_update():
     assert saved == [item_id] == ["501"]
     assert url.endswith("/pulses/501")
     assert [r["query"] for r in fake.requests] == [monday.CREATE_ITEM, monday.CREATE_UPDATE]
-    assert fake.requests[0]["headers"]["Idempotency-Key"] == "create:<m1@example.com>"
+    assert fake.requests[0]["headers"]["Idempotency-Key"] == (
+        "create:" + hashlib.sha256(b"<m1@example.com>").hexdigest())
+
+
+def test_non_ascii_message_id_gives_ascii_idempotency_key():
+    fake = FakeMonday()
+    message_id = "<réunion-ü@exämple.com>"
+    (item_id, _), _ = push(fake, record(message_id=message_id))
+    assert item_id == "501"
+    assert fake.requests[0]["headers"]["Idempotency-Key"] == (
+        "create:" + hashlib.sha256(message_id.encode()).hexdigest())
+
+
+def test_item_deleted_on_board_raises_monday_error():
+    def handler(request):
+        return httpx.Response(200, json={"data": {"items": []}})
+
+    with pytest.raises(MondayError, match="item not found"):
+        push_ticket(make_client(handler), TEST_BOARD, record(monday_item_id="42"), lambda item_id: None)
 
 
 def test_item_id_saved_even_if_update_fails():
@@ -268,8 +287,19 @@ def test_existing_item_is_updated_not_recreated_and_empty_draft_written():
     assert change["item"] == "42"
     assert json.loads(change["values"])["col_draft"] == {"text": valid_triage()["draft_reply"]}
     assert json.loads(change["values"])["col_status"] == {"index": 0}
-    assert fake.ops("items(")[0]["variables"] == {"item": "42", "column": "col_draft"}
+    assert fake.ops("items(")[0]["variables"] == {"item": "42", "columns": ["col_draft", "col_status"]}
     assert len(fake.ops("create_update")) == 1
+
+
+@pytest.mark.parametrize("current,written", [
+    ("", True), ("Needs human", True), ("Rejected", False), ("Approved", False), ("Needs review", False)])
+def test_existing_item_status_written_only_if_empty_or_needs_human(current, written):
+    fake = FakeMonday()
+    fake.status_text = current
+    push(fake, record(monday_item_id="42"))
+    values = json.loads(fake.ops("change_multiple_column_values")[0]["variables"]["values"])
+    assert ("col_status" in values) is written
+    assert values["col_summary"] == {"text": valid_triage()["summary"]}
 
 
 def test_existing_item_keeps_a_draft_a_human_typed():

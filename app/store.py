@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS emails (
     latency_ms INTEGER NOT NULL DEFAULT 0,
     model_profile TEXT,
     monday_item_id TEXT,
+    monday_synced_at TEXT,
+    alerted_at TEXT,
     created_at TEXT NOT NULL
 )
 """
@@ -37,7 +39,8 @@ CREATE TABLE IF NOT EXISTS emails (
 # shows in /failed and can be retried once its claim is older than LEASE_SECONDS.
 LEASE_SECONDS = 120
 PENDING_ERROR = "triage did not complete"
-ADDED_COLUMNS = ("claimed_at", "monday_item_id")  # columns added after Part 2's first schema
+# Columns added after Part 2's first schema.
+ADDED_COLUMNS = ("claimed_at", "monday_item_id", "monday_synced_at", "alerted_at")
 
 
 def _now() -> str:
@@ -98,9 +101,11 @@ def save_outcome(db_path: str, ticket_id: int, outcome: TriageOutcome, review_st
     with closing(_connect(db_path)) as conn, conn:
         conn.execute(
             # Usage columns accumulate so a retry adds to, not hides, the earlier spend.
+            # monday_synced_at is cleared: the board does not show this new outcome until it is pushed.
             "UPDATE emails SET status = ?, attempts = attempts + ?, triage_json = ?, review_status = ?,"
             " flags_json = ?, error = ?, tokens_in = tokens_in + ?, tokens_out = tokens_out + ?,"
-            " cost_usd = cost_usd + ?, latency_ms = latency_ms + ?, model_profile = ? WHERE id = ?",
+            " cost_usd = cost_usd + ?, latency_ms = latency_ms + ?, model_profile = ?,"
+            " monday_synced_at = NULL WHERE id = ?",
             (outcome.status, outcome.attempts, triage_json, review_status, json.dumps(flags), outcome.error,
              outcome.tokens_in, outcome.tokens_out, outcome.cost_usd, outcome.latency_ms, model_profile,
              ticket_id))
@@ -109,6 +114,20 @@ def save_outcome(db_path: str, ticket_id: int, outcome: TriageOutcome, review_st
 def set_monday_item_id(db_path: str, ticket_id: int, item_id: str) -> None:
     with closing(_connect(db_path)) as conn, conn:
         conn.execute("UPDATE emails SET monday_item_id = ? WHERE id = ?", (item_id, ticket_id))
+
+
+def claim_alert(db_path: str, ticket_id: int) -> bool:
+    """Claim the ticket's one alert in one UPDATE, so a retry or a concurrent call cannot alert again."""
+    with closing(_connect(db_path)) as conn, conn:
+        cur = conn.execute("UPDATE emails SET alerted_at = ? WHERE id = ? AND alerted_at IS NULL",
+                           (_now(), ticket_id))
+        return cur.rowcount == 1
+
+
+def set_monday_synced(db_path: str, ticket_id: int) -> None:
+    """Call only after the item's columns and its Update are both written."""
+    with closing(_connect(db_path)) as conn, conn:
+        conn.execute("UPDATE emails SET monday_synced_at = ? WHERE id = ?", (_now(), ticket_id))
 
 
 def get(db_path: str, ticket_id: int) -> dict | None:

@@ -91,3 +91,11 @@ Each entry: what we chose, what else we considered, why, and the trade-off. Newe
 ## D18. Message-ID shown without angle brackets on the board (27 Nov)
 - Found by: a live probe in Part 4. Monday stores an empty value for text that looks like an HTML tag.
 - Why: the board needs a readable ID; SQLite keeps the exact original, which is what dedupe uses.
+
+## D19. Review of Parts 3 and 4: what we fixed (27 Nov)
+- Fixed: an unexpected error during the Monday push could skip the urgent alert (now the alert always runs, the Idempotency-Key is a hash so odd characters cannot break it, and a deleted board item gives a clean error); alerts are now sent at most once per ticket; a half-finished push can be repaired by /sync; more opt-out phrasings are caught ("don't contact", "unsubscribed", "take me off your list", "STOP" above a phone signature); more promise phrasings are flagged ("we'll refund", "credit will be applied", "we will replace those leads"); a retry no longer overwrites a Status a human set on the board.
+- Why: the opt-out gaps are a compliance risk, and the others either lose alerts or overwrite human work.
+
+## D20. Review findings we chose not to fix (27 Nov)
+- Bare domains without http (for example "evil.com/claim") are not flagged. Detecting them reliably also catches ordinary text and email addresses, and a human approves every draft, which is the real control. The eval set will include a case.
+- setup_board.py is not all-or-nothing. It runs once per account; if it fails halfway, delete the half-built board by hand and run it again.

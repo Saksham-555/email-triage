@@ -124,13 +124,15 @@ class FakeMonday:
     def __init__(self):
         self.requests: list[dict] = []
         self.down = False
+        self.failing: str | None = None  # one operation that fails, e.g. "create_update"
         self.draft_text = ""  # what the item's draft column holds when read back
+        self.status_text = ""  # the item's Status label as a human may have set it
         self.next_id = 500
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         self.requests.append({"headers": request.headers, "query": body["query"], "variables": body["variables"]})
-        if self.down:
+        if self.down or (self.failing and self.failing in body["query"]):
             raise httpx.ConnectError("monday is down")
         query = body["query"]
         if "create_item" in query:
@@ -138,7 +140,8 @@ class FakeMonday:
             item = {"id": str(self.next_id), "url": f"https://acme.monday.com/boards/111/pulses/{self.next_id}"}
             return httpx.Response(200, json={"data": {"create_item": item}})
         if "items(" in query:
-            return httpx.Response(200, json={"data": {"items": [{"column_values": [{"text": self.draft_text}]}]}})
+            columns = [{"id": "col_draft", "text": self.draft_text}, {"id": "col_status", "text": self.status_text}]
+            return httpx.Response(200, json={"data": {"items": [{"column_values": columns}]}})
         name = next(op for op in ("change_multiple_column_values", "create_update", "delete_item") if op in query)
         return httpx.Response(200, json={"data": {name: {"id": "1"}}})
 

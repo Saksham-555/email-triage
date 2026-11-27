@@ -1,4 +1,5 @@
 """Part 4 through the API: Monday push, /sync and the urgent alert."""
+import hashlib
 import json
 import logging
 import sqlite3
@@ -6,7 +7,7 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, monday, store
+from app import config, main, monday, store
 from app.config import ConfigError
 from app.llm import LLMError
 from app.main import app
@@ -29,7 +30,7 @@ def test_triaged_post_creates_item_and_update(client, fake_llm, fake_monday):
     assert client.get(f"/emails/{data['ticket_id']}").json()["monday_item_id"] == "501"
     assert [r["query"] for r in fake_monday.requests] == [monday.CREATE_ITEM, monday.CREATE_UPDATE]
     create = fake_monday.requests[0]
-    assert create["headers"]["Idempotency-Key"] == f"create:{EMAIL['message_id']}"
+    assert create["headers"]["Idempotency-Key"] == "create:" + hashlib.sha256(EMAIL["message_id"].encode()).hexdigest()
     assert create["variables"]["name"] == "Invoice"
     assert json.loads(create["variables"]["values"])["col_status"] == {"index": 0}  # Needs review
 
@@ -79,6 +80,64 @@ def test_monday_down_keeps_email_saved_then_sync_pushes_it(client, fake_llm, fak
     assert len(fake_monday.requests) == 2  # second sync made no Monday call
 
 
+def test_non_ascii_message_id_is_pushed(client, fake_llm, fake_monday):
+    fake_llm.script = [ok_result()]
+    resp = client.post("/emails/inbound", json={**EMAIL, "message_id": "<réunion-ü@exämple.com>"})
+    assert (resp.status_code, resp.json()["monday_item_id"]) == (200, "501")
+
+
+def test_any_push_error_still_alerts_and_logs_type_only(client, fake_llm, fake_slack, monkeypatch, caplog):
+    use_slack(monkeypatch)
+
+    def broken_push(*args):
+        raise RuntimeError("text that could hold the email body")
+
+    monkeypatch.setattr(main, "push_ticket", broken_push)
+    fake_llm.script = [ok_result(urgency="urgent")]
+    resp = client.post("/emails/inbound", json=EMAIL)
+    assert (resp.status_code, resp.json()["status"], resp.json()["monday_item_id"]) == (200, "triaged", None)
+    assert len(fake_slack.posts) == 1
+    assert "ticket_id=1 monday push failed: RuntimeError" in caplog.text
+    assert "could hold the email body" not in caplog.text
+
+
+def test_sync_repairs_a_partial_push(client, fake_llm, fake_monday):
+    fake_monday.failing = "create_update"  # the item is created, then the Update fails
+    fake_llm.script = [ok_result()]
+    ticket_id = client.post("/emails/inbound", json=EMAIL).json()["ticket_id"]
+    stored = client.get(f"/emails/{ticket_id}").json()
+    assert (stored["monday_item_id"], stored["monday_synced_at"]) == ("501", None)
+
+    fake_monday.failing = None
+    fake_monday.requests.clear()
+    synced = client.post(f"/emails/{ticket_id}/sync")
+    assert (synced.status_code, synced.json()["monday_item_id"]) == (200, "501")
+    assert fake_monday.ops("create_item") == []  # the existing item is reused
+    assert fake_monday.ops("change_multiple_column_values")[0]["variables"]["item"] == "501"
+    assert len(fake_monday.ops("create_update")) == 1
+    assert client.get(f"/emails/{ticket_id}").json()["monday_synced_at"] is not None
+
+    fake_monday.requests.clear()
+    client.post(f"/emails/{ticket_id}/sync")
+    assert fake_monday.requests == []  # complete now, so no further push
+
+
+def test_retry_with_monday_down_is_pushed_later_by_sync(client, fake_llm, fake_monday):
+    fake_llm.script = [LLMError("APITimeoutError"), ok_result()]
+    ticket_id = client.post("/emails/inbound", json=EMAIL).json()["ticket_id"]
+    assert client.get(f"/emails/{ticket_id}").json()["monday_synced_at"] is not None
+    fake_monday.down = True
+    client.post(f"/failed/{ticket_id}/retry")
+    assert client.get(f"/emails/{ticket_id}").json()["monday_synced_at"] is None  # board shows the old outcome
+
+    fake_monday.down = False
+    fake_monday.requests.clear()
+    client.post(f"/emails/{ticket_id}/sync")
+    values = json.loads(fake_monday.ops("change_multiple_column_values")[0]["variables"]["values"])
+    assert values["col_category"] == {"ids": [3]}
+    assert client.get(f"/emails/{ticket_id}").json()["monday_synced_at"] is not None
+
+
 def test_sync_unknown_ticket_is_404(client):
     assert client.post("/emails/999/sync").status_code == 404
 
@@ -118,6 +177,16 @@ def test_retry_updates_existing_item_without_overwriting_typed_draft(client, fak
     assert len(fake_monday.ops("create_update")) == 2
 
 
+def test_retry_keeps_a_status_a_human_set(client, fake_llm, fake_monday):
+    fake_llm.script = [LLMError("APITimeoutError"), ok_result()]
+    ticket_id = client.post("/emails/inbound", json=EMAIL).json()["ticket_id"]
+    fake_monday.status_text = "Rejected"
+    client.post(f"/failed/{ticket_id}/retry")
+    values = json.loads(fake_monday.ops("change_multiple_column_values")[0]["variables"]["values"])
+    assert "col_status" not in values
+    assert values["col_category"] == {"ids": [3]}
+
+
 def test_urgent_without_slack_logs_warning(client, fake_llm, fake_slack, caplog):
     fake_llm.script = [ok_result()]
     with caplog.at_level(logging.WARNING):
@@ -140,6 +209,30 @@ def test_urgent_with_slack_posts_once_without_body_or_address(client, fake_llm, 
     assert text.startswith("URGENT ticket_id=1 category=billing")
     assert body not in text and EMAIL["from_email"] not in text
     assert "secret-path" not in caplog.text  # the webhook URL is never logged
+
+
+def test_retry_does_not_alert_a_second_time(client, fake_llm, fake_slack, monkeypatch):
+    use_slack(monkeypatch)
+    fake_llm.script = [LLMError("APITimeoutError"), ok_result()]
+    ticket_id = client.post("/emails/inbound", json={**EMAIL, "body": "Please unsubscribe me."}).json()["ticket_id"]
+    assert len(fake_slack.posts) == 1
+    retried = client.post(f"/failed/{ticket_id}/retry").json()
+    assert (retried["status"], retried["flags"]) == ("triaged", ["opt_out"])  # still urgent
+    assert len(fake_slack.posts) == 1
+    assert client.get(f"/emails/{ticket_id}").json()["alerted_at"] is not None
+
+
+def test_alert_claim_wins_only_once(tmp_path):
+    db = str(tmp_path / "alert.db")
+    store.init_db(db)
+    ticket_id = store.claim(db, InboundEmail.model_validate(EMAIL), "groq")
+    assert store.claim_alert(db, ticket_id) is True
+    assert store.claim_alert(db, ticket_id) is False
+
+
+@pytest.mark.parametrize("name", ["httpx", "httpx2"])
+def test_http_loggers_do_not_log_request_urls(name):
+    assert logging.getLogger(name).level == logging.WARNING  # INFO lines carry the Slack webhook URL
 
 
 def test_slack_failure_still_returns_200(client, fake_llm, fake_slack, monkeypatch, caplog):
@@ -186,9 +279,12 @@ def test_startup_fails_without_monday_token(monkeypatch):
 
 def test_old_database_gains_monday_column_and_keeps_rows(tmp_path):
     db = str(tmp_path / "old.db")
-    # The schema as first built in Part 2: no claimed_at, no monday_item_id.
-    old_schema = store.SCHEMA.replace("    monday_item_id TEXT,\n", "").replace("    claimed_at TEXT,\n", "")
-    assert "monday_item_id" not in old_schema and "claimed_at" not in old_schema
+    # The schema as first built in Part 2, without any column added since.
+    added = ("claimed_at", "monday_item_id", "monday_synced_at", "alerted_at")
+    old_schema = store.SCHEMA
+    for name in added:
+        old_schema = old_schema.replace(f"    {name} TEXT,\n", "")
+    assert not any(name in old_schema for name in added)
     conn = sqlite3.connect(db)
     with conn:
         conn.execute(old_schema)
@@ -198,7 +294,8 @@ def test_old_database_gains_monday_column_and_keeps_rows(tmp_path):
     store.init_db(db)
     store.init_db(db)  # running again is harmless
     record = store.get_by_message_id(db, "<old@x>")
-    assert (record["status"], record["monday_item_id"]) == ("triaged", None)
+    assert record["status"] == "triaged"
+    assert all(record[name] is None for name in added)
     store.set_monday_item_id(db, record["id"], "77")
     assert store.get(db, record["id"])["monday_item_id"] == "77"
     # A new email can be claimed on the migrated database (this failed before claimed_at was added).

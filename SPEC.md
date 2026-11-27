@@ -92,9 +92,9 @@ Category meanings (also in the prompt):
 
 ## Policy rules in code (app/policy.py) [Part 3]
 Pure functions, applied after a valid Triage. They never rewrite the draft; they set `review_status` and `flags`.
-- Opt-out override: phrases like unsubscribe, opt out, do not call/contact/email, remove me, stop texting/calling/emailing, or a body that is just "STOP" -> category compliance_consent, urgency urgent, flag "opt_out". Plain words like "leads stopped coming" must NOT match.
+- Opt-out override: phrases like unsubscribe(d), opt out, do not / don't / never call, contact, email or text (me, us, him, her, them), remove me, take me (or us, him, her, them) off, stop texting/calling/emailing, or a body whose first non-empty line is just "STOP" (so a phone signature after it still counts) -> category compliance_consent, urgency urgent, flag "opt_out". Plain words like "leads stopped coming" must NOT match.
 - Escalate: injection_suspected, confidence < 0.6, category compliance_consent or cancellation -> review_status "Escalated".
-- Draft guardrails -> flags: promise words (we will refund, refund has been, credit has been applied, guaranteed, we guarantee, you will earn), ROI or percent-return claims, any http(s) link whose domain is not in ET_ALLOWED_LINK_DOMAINS. Any flag -> "Escalated".
+- Draft guardrails -> flags: promise words (we will or we'll refund, credit, replace or reimburse; a refund, credit or replacement has been, will be or is being issued, applied, processed or sent; guaranteed, we guarantee, you will earn), ROI or percent-return claims, any http(s) link whose domain is not in ET_ALLOWED_LINK_DOMAINS. Any flag -> "Escalated".
 - Otherwise review_status "Needs review". A failed triage gets "Needs human".
 
 ## Storage (app/store.py)
@@ -117,6 +117,11 @@ Processing lease: a new email is inserted as `processing` with `claimed_at` = no
 - create_item with all column values in one call, header `Idempotency-Key: create:<message_id>`. Store monday_item_id. Post an Update with reason, flags and model profile.
 - Urgent tickets: Slack webhook message if SLACK_WEBHOOK_URL is set, else a WARNING log line.
 - If Monday is down, the email stays saved with monday_item_id null and can be pushed later (POST /emails/{id}/sync).
+- A push is complete only when the item exists, its columns are written and the Update is posted; then set monday_synced_at. /sync pushes any ticket whose monday_synced_at is empty, including one that has an item id from a partial push.
+- On an existing item, never overwrite human work: write "AI draft reply" only if it is empty, and write Status only if the current Status is empty or "Needs human".
+- Idempotency-Key for create is "create:" plus the sha256 hex of the message_id (header values must be ASCII).
+- Any error during the push (not only Monday errors) is logged and must not stop the urgent alert.
+- Alert at most once per ticket: claim with a conditional UPDATE on alerted_at before sending.
 
 ## Approval webhook and send [Part 5]
 - POST /webhooks/monday?k=<MONDAY_WEBHOOK_SECRET>: check k with hmac.compare_digest. If body has "challenge", echo it. Dedupe on event.triggerUuid. Ignore any label except "Approved".
