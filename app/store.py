@@ -56,6 +56,15 @@ CREATE TABLE IF NOT EXISTS outbox (
     created_at TEXT NOT NULL
 )
 """
+# The Gmail poller's checkpoint (Part 7). The app itself never reads it.
+POLL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS poll_state (
+    mailbox TEXT PRIMARY KEY,
+    uidvalidity INTEGER NOT NULL,
+    last_uid INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+)
+"""
 
 # A claimed row is "processing" until its outcome is saved. If the process dies mid-call, the row
 # shows in /failed and can be retried once its claim is older than LEASE_SECONDS.
@@ -85,6 +94,7 @@ def init_db(db_path: str) -> None:
         conn.execute(SCHEMA)
         conn.execute(EVENTS_SCHEMA)
         conn.execute(OUTBOX_SCHEMA)
+        conn.execute(POLL_SCHEMA)
         # A database made by an earlier part lacks later columns; add them and keep the rows.
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(emails)")}
         for name in ADDED_COLUMNS:
@@ -198,6 +208,20 @@ def get_outbox(db_path: str, ticket_id: int) -> dict | None:
     with closing(_connect(db_path)) as conn:
         row = conn.execute("SELECT * FROM outbox WHERE ticket_id = ?", (ticket_id,)).fetchone()
     return dict(row) if row else None
+
+
+def get_poll_state(db_path: str, mailbox: str) -> dict | None:
+    with closing(_connect(db_path)) as conn:
+        row = conn.execute("SELECT * FROM poll_state WHERE mailbox = ?", (mailbox,)).fetchone()
+    return dict(row) if row else None
+
+
+def set_poll_state(db_path: str, mailbox: str, uidvalidity: int, last_uid: int) -> None:
+    with closing(_connect(db_path)) as conn, conn:
+        conn.execute("INSERT INTO poll_state (mailbox, uidvalidity, last_uid, updated_at) VALUES (?, ?, ?, ?)"
+                     " ON CONFLICT(mailbox) DO UPDATE SET uidvalidity = excluded.uidvalidity,"
+                     " last_uid = excluded.last_uid, updated_at = excluded.updated_at",
+                     (mailbox, uidvalidity, last_uid, _now()))
 
 
 def get_by_item_id(db_path: str, item_id: str) -> dict | None:

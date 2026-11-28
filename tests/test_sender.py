@@ -1,8 +1,10 @@
 """Part 5: the dry-run sender writes an outbox row and outbox/<ticket_id>.txt."""
+import logging
+
 import pytest
 
 from app import sender, store
-from app.sender import DryRunSender, SendError
+from app.sender import DryRunSender, SendError, SmtpSender
 
 
 @pytest.fixture
@@ -76,3 +78,95 @@ def test_file_failure_removes_the_row(db, tmp_path):
     with pytest.raises(SendError):
         DryRunSender(db, str(blocker)).send(7, "client@example.com", "Invoice", "<a@b>", "body")
     assert store.get_outbox(db, 7) is None
+
+
+# SmtpSender (Part 7): smtplib.SMTP_SSL is replaced by FakeSMTP, so nothing leaves the machine.
+
+OWN = "support@gmail.test"
+PASSWORD = "abcd efgh ijkl mnop"
+
+
+def smtp_sender(db, tmp_path, allowlist=("client@example.com",)) -> SmtpSender:
+    return SmtpSender(db, OWN, PASSWORD, allowlist, 5, str(tmp_path / "outbox"))
+
+
+def send(s: SmtpSender, ticket_id=7, to="client@example.com", body="We’ll check your leads today."):
+    s.send(ticket_id, to, "Invoice", "<abc@example.com>", body)
+
+
+def test_smtp_sends_the_reply_through_gmail(db, tmp_path, fake_smtp):
+    send(smtp_sender(db, tmp_path), to="Client@Example.com")
+    assert fake_smtp.connections == [("smtp.gmail.com", 465, 5)]
+    assert fake_smtp.logins == [(OWN, PASSWORD)]
+    [(msg, options)] = fake_smtp.sent
+    assert options == ["BODY=8BITMIME"]
+    assert (msg["From"], msg["To"], msg["Subject"]) == (OWN, "Client@Example.com", "Re: Invoice")
+    assert msg["In-Reply-To"] == msg["References"] == "<abc@example.com>"
+    assert msg["Date"] and msg["Message-ID"].endswith("@gmail.test>")
+    assert msg.get_content().strip() == "We’ll check your leads today."
+    assert msg["Content-Transfer-Encoding"] == "8bit"
+    # The audit copy is the same message, and the row was written.
+    text = (tmp_path / "outbox" / "7.txt").read_text(encoding="utf-8")
+    assert f"From: {OWN}\n" in text and "We’ll check your leads today." in text
+    assert store.get_outbox(db, 7)["to_email"] == "Client@Example.com"
+
+
+def test_recipient_not_on_allowlist_is_never_contacted(db, tmp_path, fake_smtp):
+    with pytest.raises(SendError, match="^recipient not on allowlist$"):
+        send(smtp_sender(db, tmp_path), to="real.client@customer.test")
+    assert fake_smtp.connections == []
+    assert store.get_outbox(db, 7) is None
+    assert not (tmp_path / "outbox" / "7.txt").exists()
+
+
+def test_second_send_for_a_ticket_stops_before_smtp(db, tmp_path, fake_smtp):
+    s = smtp_sender(db, tmp_path)
+    send(s, body="first")
+    with pytest.raises(SendError, match="IntegrityError"):
+        send(s, body="second")
+    assert len(fake_smtp.connections) == 1 and len(fake_smtp.sent) == 1
+    assert store.get_outbox(db, 7)["body"] == "first"
+
+
+@pytest.mark.parametrize("fail, error", [("connect", "OSError"), ("login", "SMTPAuthenticationError"),
+                                         ("refused", "SMTPRecipientsRefused")])
+def test_definitely_not_sent_leaves_nothing_and_can_send_again(db, tmp_path, fake_smtp, fail, error):
+    s = smtp_sender(db, tmp_path)
+    fake_smtp.fail = fail
+    with pytest.raises(SendError, match=f"^{error}$"):
+        send(s)
+    assert store.get_outbox(db, 7) is None
+    assert not (tmp_path / "outbox" / "7.txt").exists()
+    fake_smtp.fail = None
+    send(s)
+    assert len(fake_smtp.sent) == 1
+
+
+def test_connection_lost_while_sending_may_have_sent_so_never_sends_again(db, tmp_path, fake_smtp, caplog):
+    s = smtp_sender(db, tmp_path)
+    fake_smtp.fail = "disconnect"
+    with pytest.raises(SendError, match="^delivery unknown, check Gmail Sent before re-sending$"):
+        send(s)
+    assert store.get_outbox(db, 7) is not None
+    assert (tmp_path / "outbox" / "7.txt").exists()
+    fake_smtp.fail = None
+    with pytest.raises(SendError, match="IntegrityError"):
+        send(s)
+    assert len(fake_smtp.connections) == 1
+
+
+def test_failed_quit_after_a_send_is_still_a_send(db, tmp_path, fake_smtp):
+    fake_smtp.fail = "quit"
+    send(smtp_sender(db, tmp_path))
+    assert len(fake_smtp.sent) == 1 and store.get_outbox(db, 7) is not None
+
+
+@pytest.mark.parametrize("fail", ["login", "disconnect"])
+def test_password_and_body_never_in_errors_or_logs(db, tmp_path, fake_smtp, caplog, fail):
+    s = smtp_sender(db, tmp_path)
+    fake_smtp.fail = fail
+    with caplog.at_level(logging.DEBUG), pytest.raises(SendError) as info:
+        send(s, body="private reply text")
+    for secret in (PASSWORD, "private reply text"):
+        assert secret not in str(info.value) and secret not in caplog.text
+    assert PASSWORD not in repr(s)

@@ -134,3 +134,13 @@ Each entry: what we chose, what else we considered, why, and the trade-off. Newe
 ## D28. Groq free tier: pace by tokens, not requests (28 Nov)
 - Found in the first eval run: 15 of 30 calls got HTTP 429. The binding limit was 8,000 tokens per minute (about 5 emails), not 30 requests per minute.
 - Chosen: a --delay option (25 s for Groq's free tier). Production would use a paid tier or a token-aware rate limiter.
+
+## D29. Real Gmail as a safe add-on (28 Nov)
+- Chosen: IMAP to read and SMTP to send, with a Gmail App Password, using only the Python standard library. The reader is a separate poller process that posts into the existing endpoint; real sending only happens with ET_DRY_RUN=false.
+- Safety: a git tag (v1-dryrun) marks the last version without Gmail. Sending requires an allowlist of our own test addresses. The poller only touches emails from the test client addresses that arrive after it starts, because the support inbox is a real account with hundreds of unread personal emails that must never be read, sent to an AI provider or marked as read.
+- Considered: Gmail API with OAuth and push notifications. That is the production path, but it needs a Google Cloud project and a consent screen, which is several hours and more ways to break before a demo.
+
+## D30. The poller uses a checkpoint, not read/unread, and a required sender filter (28 Nov)
+- Considered: processing every UNSEEN message and marking it read.
+- Why not: in a real support team, people open emails in the same inbox, which marks them read, so an unread-based poller silently misses mail; and an automation should never change the mailbox state that humans rely on. Instead the poller remembers the last IMAP UID it handled (plus UIDVALIDITY) in the database. On first start that is the newest existing email, so only new mail is processed; after a restart it continues where it stopped, with no gaps and no repeats. It opens the mailbox read-only.
+- Sender filter: GMAIL_INBOUND_FROM is required. For the demo it lists our two test client accounts, because the support inbox is a personal account. In production, with a dedicated support mailbox, it is set to * (everyone), and automated mail (auto-replies, newsletters, bounces) is always skipped by header.

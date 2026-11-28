@@ -1,5 +1,6 @@
 import json
 import os
+import smtplib
 
 import httpx
 import pytest
@@ -107,6 +108,9 @@ def test_env(request, monkeypatch, tmp_path):
     monkeypatch.setenv("MONDAY_WEBHOOK_SECRET", TEST_WEBHOOK_SECRET)
     monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
     monkeypatch.delenv("ET_DRY_RUN", raising=False)
+    for name in ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "GMAIL_INBOUND_FROM", "GMAIL_POLL_SECONDS",
+                 "ET_SEND_ALLOWLIST"):
+        monkeypatch.delenv(name, raising=False)
     board_file = tmp_path / "board_config.json"
     board_file.write_text(json.dumps(TEST_BOARD.__dict__))
     monkeypatch.setattr(monday, "BOARD_CONFIG_PATH", str(board_file))
@@ -179,6 +183,53 @@ class FakeSlack:
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.posts.append({"url": str(request.url), "json": json.loads(request.content)})
         return httpx.Response(self.status)
+
+
+class FakeSMTP:
+    """Stands in for smtplib.SMTP_SSL. `fail` picks one failure: connect, login, refused, disconnect, quit."""
+
+    def __init__(self):
+        self.connections: list[tuple] = []
+        self.logins: list[tuple] = []
+        self.sent: list[tuple] = []  # (EmailMessage, mail_options)
+        self.fail: str | None = None
+
+    def factory(self, host, port, timeout=None):
+        self.connections.append((host, port, timeout))
+        if self.fail == "connect":
+            raise OSError("network unreachable")
+        return _FakeSMTPConnection(self)
+
+
+class _FakeSMTPConnection:
+    def __init__(self, fake: FakeSMTP):
+        self.fake = fake
+
+    def login(self, user, password):
+        if self.fake.fail == "login":
+            raise smtplib.SMTPAuthenticationError(535, b"5.7.8 Username and Password not accepted")
+        self.fake.logins.append((user, password))
+
+    def send_message(self, msg, mail_options=()):
+        if self.fake.fail == "refused":
+            raise smtplib.SMTPRecipientsRefused({str(msg["To"]): (550, b"no such user")})
+        if self.fake.fail == "disconnect":
+            raise smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
+        self.fake.sent.append((msg, list(mail_options)))
+
+    def quit(self):
+        if self.fake.fail in ("quit", "disconnect"):
+            raise smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def fake_smtp(monkeypatch) -> FakeSMTP:
+    fake = FakeSMTP()
+    monkeypatch.setattr(smtplib, "SMTP_SSL", fake.factory)
+    return fake
 
 
 @pytest.fixture

@@ -1,4 +1,5 @@
 """Live smoke tests: real API calls. Run only with RUN_LIVE=1 and -m live."""
+import imaplib
 import os
 import uuid
 from pathlib import Path
@@ -6,10 +7,11 @@ from pathlib import Path
 import pytest
 from dotenv import load_dotenv
 
-from app import monday
+from app import monday, store
 from app.config import PROFILES
 from app.llm import make_client
 from app.schema import InboundEmail
+from app.sender import SmtpSender
 from app.triage import run_triage
 
 EMAIL = InboundEmail(message_id="live-1", from_email="a@example.com", subject="Leads",
@@ -77,3 +79,35 @@ def test_live_monday_creates_item_with_all_columns_then_deletes_it():
 
 LIVE_READ = """query ($item: ID!) { items(ids: [$item]) {
   name column_values { id text } updates { body } } }"""
+
+
+@pytest.mark.live
+def test_live_gmail_imap_opens_inbox_read_only_and_fetches_nothing():
+    """Logs in, EXAMINEs INBOX, reads UIDVALIDITY and UIDNEXT, logs out. No SEARCH, no FETCH."""
+    load_dotenv(override=False)
+    address, password = os.environ.get("GMAIL_ADDRESS"), os.environ.get("GMAIL_APP_PASSWORD")
+    if not address or not password:
+        pytest.skip("GMAIL_ADDRESS or GMAIL_APP_PASSWORD not set")
+    imap = imaplib.IMAP4_SSL("imap.gmail.com", timeout=30)
+    try:
+        imap.login(address, password)
+        assert imap.select("INBOX", readonly=True)[0] == "OK"
+        assert int(imap.response("UIDVALIDITY")[1][-1]) > 0
+        assert int(imap.response("UIDNEXT")[1][-1]) > 0
+    finally:
+        imap.logout()
+
+
+@pytest.mark.live
+def test_live_gmail_smtp_sends_one_email_to_the_first_allowlisted_address(tmp_path):
+    load_dotenv(override=False)
+    address, password = os.environ.get("GMAIL_ADDRESS"), os.environ.get("GMAIL_APP_PASSWORD")
+    allowlist = tuple(a.strip().lower() for a in os.environ.get("ET_SEND_ALLOWLIST", "").split(",") if a.strip())
+    if not address or not password or not allowlist:
+        pytest.skip("GMAIL_ADDRESS, GMAIL_APP_PASSWORD or ET_SEND_ALLOWLIST not set")
+    db = str(tmp_path / "live.db")
+    store.init_db(db)
+    sender = SmtpSender(db, address, password, allowlist, 30, str(tmp_path / "outbox"))
+    sender.send(1, allowlist[0], "Email triage live test", f"<live-{uuid.uuid4()}@email-triage.local>",
+                "Live smoke test from the email-triage app. No action needed.")
+    assert store.get_outbox(db, 1) is not None

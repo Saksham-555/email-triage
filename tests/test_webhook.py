@@ -3,10 +3,12 @@ import json
 import logging
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app import config, main, store
 from app.llm import LLMError
 from app.schema import InboundEmail
+from app.sender import DryRunSender, SmtpSender
 from tests.conftest import SLACK_URL, TEST_WEBHOOK_SECRET, ok_result
 
 EMAIL = {"message_id": "<abc@example.com>", "from_email": "client@example.com", "from_name": "Dana",
@@ -382,3 +384,50 @@ def test_url_encoded_secret_from_register_script_is_accepted(client, monkeypatch
     path = webhook_url("http://testserver", secret).removeprefix("http://testserver")
     assert client.post(path, json={"challenge": "x"}).json() == {"challenge": "x"}
     assert client.post("/webhooks/monday?k=a&b#c+d%e f", json={"challenge": "x"}).status_code == 401
+
+
+# Part 7: the same approval path with the real Gmail sender (SMTP faked).
+
+@pytest.fixture
+def smtp_integ(client, fake_smtp, tmp_path):
+    integ = main.app.dependency_overrides[main.get_integrations]()
+    integ.sender = SmtpSender(db(), "support@gmail.test", "app-password", ("client@example.com",), 5,
+                              str(tmp_path / "outbox"))
+    return integ
+
+
+def test_smtp_approval_sends_the_edited_draft_exactly_once(client, ticket, fake_monday, fake_smtp, smtp_integ):
+    hook(client, event(trigger="t-1"))
+    hook(client, event(trigger="t-2"))  # approved again
+    client.post("/items/501/approve")  # and by hand
+    [(msg, _)] = fake_smtp.sent
+    assert msg["To"] == "client@example.com" and msg["Subject"] == "Re: Invoice"
+    assert msg.get_content().strip() == fake_monday.fresh_draft
+    assert len(fake_smtp.connections) == 1
+    assert board_writes(fake_monday)[0]["values"]["col_status"] == {"index": SENT}
+
+
+def test_smtp_recipient_not_on_allowlist_is_send_failed(client, ticket, fake_monday, fake_smtp, smtp_integ):
+    smtp_integ.sender.allowlist = ("someone.else@example.com",)
+    hook(client, event())
+    assert fake_smtp.connections == []
+    assert store.get_outbox(db(), ticket) is None
+    assert client.get(f"/emails/{ticket}").json()["sent_at"] is None
+    [write] = board_writes(fake_monday)
+    assert write["values"]["col_status"] == {"index": SEND_FAILED}
+    assert write["values"]["col_error"] == "Send failed: recipient not on allowlist"
+
+
+def test_dry_run_is_the_default_sender(fake_smtp):
+    with TestClient(main.app):
+        assert type(main.app.state.integrations.sender) is DryRunSender
+    assert fake_smtp.connections == []
+
+
+def test_dry_run_false_uses_the_smtp_sender(monkeypatch):
+    for name, value in {"ET_DRY_RUN": "false", "GMAIL_ADDRESS": "support@gmail.test",
+                        "GMAIL_APP_PASSWORD": "app-password", "ET_SEND_ALLOWLIST": "client@example.com"}.items():
+        monkeypatch.setenv(name, value)
+    sender = main.make_sender(config.load_settings())
+    assert type(sender) is SmtpSender
+    assert (sender.address, sender.allowlist) == ("support@gmail.test", ("client@example.com",))

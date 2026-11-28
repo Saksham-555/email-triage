@@ -8,7 +8,7 @@ from app import store
 from app.alerts import alert_approval_failed
 from app.monday import (BoardConfig, FreshItem, MondayClient, MondayError, is_approved, send_failed_values,
                         sent_values)
-from app.sender import DryRunSender, SendError
+from app.sender import SendError, Sender
 
 log = logging.getLogger("email_triage")
 
@@ -46,7 +46,7 @@ class Approval:
         return self.result in ("sent", "already_sent")
 
 
-def _approve(db_path: str, monday: MondayClient, board: BoardConfig, sender: DryRunSender,
+def _approve(db_path: str, monday: MondayClient, board: BoardConfig, sender: Sender,
              item_id: str) -> Approval:
     record = store.get_by_item_id(db_path, item_id)
     if record is None:
@@ -62,7 +62,7 @@ def _approve(db_path: str, monday: MondayClient, board: BoardConfig, sender: Dry
     return Approval(result, ticket_id, fresh.url)
 
 
-def _send_fresh(db_path: str, monday: MondayClient, board: BoardConfig, sender: DryRunSender, item_id: str,
+def _send_fresh(db_path: str, monday: MondayClient, board: BoardConfig, sender: Sender, item_id: str,
                 record: dict, fresh: FreshItem) -> str:
     ticket_id = record["id"]
     if fresh.board_id != board.board_id:
@@ -98,7 +98,7 @@ def _send_fresh(db_path: str, monday: MondayClient, board: BoardConfig, sender: 
     return "sent_board_update_failed"
 
 
-def approve(db_path: str, monday: MondayClient, board: BoardConfig, sender: DryRunSender, item_id: str,
+def approve(db_path: str, monday: MondayClient, board: BoardConfig, sender: Sender, item_id: str,
             user_id: str) -> Approval:
     approval = _approve(db_path, monday, board, sender, item_id)
     log.info("approval ticket_id=%s item_id=%s user_id=%s result=%s", approval.ticket_id, item_id, user_id,
@@ -106,7 +106,7 @@ def approve(db_path: str, monday: MondayClient, board: BoardConfig, sender: DryR
     return approval
 
 
-def approve_in_background(db_path: str, monday: MondayClient, board: BoardConfig, sender: DryRunSender,
+def approve_in_background(db_path: str, monday: MondayClient, board: BoardConfig, sender: Sender,
                           item_id: str, user_id: str, slack_webhook_url: str | None, alert_http: httpx.Client) -> None:
     """The webhook path: nobody waits for the result, so a failure must reach a person."""
     approval = approve(db_path, monday, board, sender, item_id, user_id)

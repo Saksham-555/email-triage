@@ -17,7 +17,7 @@ from app.llm import LLMClient, make_client
 from app.monday import BoardConfig, MondayClient, MondayError, is_approved, load_board_config, push_ticket
 from app.policy import apply_policy
 from app.schema import InboundEmail
-from app.sender import DryRunSender
+from app.sender import DryRunSender, Sender, SmtpSender
 from app.triage import run_triage
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -47,11 +47,18 @@ class Integrations:
     monday: MondayClient
     board: BoardConfig
     alert_http: httpx.Client
-    sender: DryRunSender
+    sender: Sender
 
     def close(self) -> None:
         self.monday.close()
         self.alert_http.close()
+
+
+def make_sender(settings: Settings) -> Sender:
+    if settings.dry_run:
+        return DryRunSender(settings.db_path)
+    return SmtpSender(settings.db_path, settings.gmail_address, settings.gmail_app_password,
+                      settings.send_allowlist, settings.timeout_seconds)
 
 
 @asynccontextmanager
@@ -63,8 +70,9 @@ async def lifespan(app: FastAPI):
     app.state.llm_client = make_client(settings.profile, settings.llm_api_key, settings.timeout_seconds)
     app.state.integrations = Integrations(
         MondayClient(settings.monday_api_token, settings.monday_api_version, settings.timeout_seconds),
-        board, httpx.Client(timeout=ALERT_TIMEOUT_SECONDS), DryRunSender(settings.db_path))
-    log.info("started with model profile %s", settings.profile.name)
+        board, httpx.Client(timeout=ALERT_TIMEOUT_SECONDS), make_sender(settings))
+    log.info("started with model profile %s sender=%s", settings.profile.name,
+             "dry-run" if settings.dry_run else "smtp")
     yield
     app.state.llm_client.close()
     app.state.integrations.close()

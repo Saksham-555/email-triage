@@ -87,11 +87,82 @@ def test_missing_webhook_secret_raises(monkeypatch):
         load_settings()
 
 
-@pytest.mark.parametrize("value", ["false", "0", "no"])
-def test_dry_run_off_is_refused(monkeypatch, value):
+GMAIL_SEND_ENV = {"GMAIL_ADDRESS": "support@gmail.test", "GMAIL_APP_PASSWORD": "abcd efgh ijkl mnop",
+                  "ET_SEND_ALLOWLIST": "Client.One@example.com, client2@example.com ,"}
+
+
+@pytest.mark.parametrize("value", ["0", "no", "maybe", ""])
+def test_dry_run_other_values_are_refused(monkeypatch, value):
     monkeypatch.setenv("ET_DRY_RUN", value)
-    with pytest.raises(ConfigError, match="only ET_DRY_RUN=true is supported"):
+    with pytest.raises(ConfigError, match="ET_DRY_RUN must be true or false"):
         load_settings()
+
+
+@pytest.mark.parametrize("missing", list(GMAIL_SEND_ENV))
+def test_dry_run_false_needs_gmail_and_allowlist(monkeypatch, missing):
+    monkeypatch.setenv("ET_DRY_RUN", "false")
+    for name, value in GMAIL_SEND_ENV.items():
+        if name != missing:
+            monkeypatch.setenv(name, value)
+    with pytest.raises(ConfigError, match=f"ET_DRY_RUN=false needs {missing}"):
+        load_settings()
+
+
+def test_dry_run_false_with_everything_set_loads_and_hides_password(monkeypatch):
+    monkeypatch.setenv("ET_DRY_RUN", "FALSE")
+    for name, value in GMAIL_SEND_ENV.items():
+        monkeypatch.setenv(name, value)
+    settings = load_settings()
+    assert settings.dry_run is False
+    assert settings.gmail_address == "support@gmail.test"
+    assert settings.send_allowlist == ("client.one@example.com", "client2@example.com")
+    assert "abcd efgh" not in repr(settings)
+
+
+def test_dry_run_true_is_the_default_and_needs_no_gmail_settings():
+    settings = load_settings()
+    assert settings.dry_run is True
+    assert (settings.gmail_address, settings.gmail_app_password, settings.send_allowlist) == (None, None, ())
+
+
+POLLER_ENV = {"GMAIL_ADDRESS": "Support@Gmail.test", "GMAIL_APP_PASSWORD": "abcd efgh ijkl mnop",
+              "GMAIL_INBOUND_FROM": "Client.One@example.com, client2@example.com"}
+
+
+@pytest.fixture
+def poller_env(monkeypatch):
+    for name, value in POLLER_ENV.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_poller_settings_load_without_llm_or_monday_keys(monkeypatch, poller_env):
+    monkeypatch.delenv("GROQ_API_KEY")
+    monkeypatch.delenv("MONDAY_API_TOKEN")
+    settings = config.load_poller_settings()
+    assert settings.gmail_address == "support@gmail.test"
+    assert settings.inbound_from == ("client.one@example.com", "client2@example.com")
+    assert settings.poll_seconds == 20
+    text = repr(settings)
+    assert "abcd efgh" not in text and "test-inbound-key" not in text
+
+
+@pytest.mark.parametrize("missing", [*POLLER_ENV, "ET_INBOUND_API_KEY"])
+def test_poller_settings_require_each_value(monkeypatch, poller_env, missing):
+    monkeypatch.delenv(missing)
+    with pytest.raises(ConfigError, match=missing):
+        config.load_poller_settings()
+
+
+def test_poller_accepts_star_alone(monkeypatch, poller_env):
+    monkeypatch.setenv("GMAIL_INBOUND_FROM", "*")
+    assert config.load_poller_settings().inbound_from == "*"
+
+
+@pytest.mark.parametrize("value", ["*, client@example.com", "client@example.com, *", "not-an-address", " , "])
+def test_poller_refuses_bad_inbound_from(monkeypatch, poller_env, value):
+    monkeypatch.setenv("GMAIL_INBOUND_FROM", value)
+    with pytest.raises(ConfigError, match="GMAIL_INBOUND_FROM"):
+        config.load_poller_settings()
 
 
 def test_dry_run_true_and_base_url(monkeypatch):

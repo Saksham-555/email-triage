@@ -60,3 +60,33 @@ One line per change: date, part, what changed, why.
 - 2026-11-28 Part 6: tests/test_evals.py (parser on a sample and on the real LABELS.md, bad values, missing field, bad from, duplicate id, metric functions and summarize on hand-built results). Why: the parser and metrics decide the score, so they are tested; no network.
 - 2026-11-28 Part 6: first groq run got HTTP 429 on 15/30 calls at --delay 2.5. Groq's x-ratelimit headers show 8000 tokens/min (and 1000 requests/day), not 30 requests/min; each call uses about 1500 tokens. Re-ran with --delay 25; the --delay help and SPEC say so. Why: the 429s were a rate limit, not a model failure, and would have hidden the real score.
 - 2026-11-28 Part 6: SPEC.md Evals section and layout updated to LABELS.md, the full report list and the Groq delay. Why: owner's decision to keep labels in LABELS.md.
+- 2026-11-28 Part 7: config.py: ET_DRY_RUN must be true or false; false needs GMAIL_ADDRESS, GMAIL_APP_PASSWORD and ET_SEND_ALLOWLIST (lower-cased list), and the error names the missing one. Adds PollerSettings and load_poller_settings (needs GMAIL_ADDRESS, GMAIL_APP_PASSWORD, GMAIL_INBOUND_FROM and ET_INBOUND_API_KEY; GMAIL_INBOUND_FROM is "*" alone or a list of addresses). Passwords are hidden from repr. Why: SPEC Part 7 config. The poller needs no LLM or Monday keys, which is the same pattern as the evals.
+- 2026-11-28 Part 7: store.py adds the poll_state table (mailbox, uidvalidity, last_uid) and get_poll_state and set_poll_state. Why: SPEC checkpoint. The app never reads the table.
+- 2026-11-28 Part 7: app/mail_parse.py:
+  - skip_reason reads only the From, Auto-Submitted, Precedence and List-Unsubscribe headers. It returns "self", "automated" or "sender". The address comes from the parsed From header and must be exactly one full address, so an allowed address in a display name does not count.
+  - parse_message builds an InboundEmail. It prefers text/plain, strips HTML-only bodies, decodes RFC 2047 headers and charsets (falling back on an unknown charset), and cuts the body to 10000 and the subject to 300. A missing Message-ID becomes <uid-UIDVALIDITY-UID@email-triage.local>, and an empty body becomes "(no text content)". Any error becomes ParseError with the type only.
+  - Why: SPEC body extraction and sender filter, plus the owner's choices for a missing Message-ID and an empty body.
+- 2026-11-28 Part 7: scripts/gmail_poll.py is a separate process (run with -m).
+  - It uses EXAMINE and BODY.PEEK only. It never sends STORE, EXPUNGE, COPY or MOVE.
+  - First start, or a UIDVALIDITY change, sets the checkpoint to UIDNEXT-1 from the EXAMINE response, with no SEARCH or FETCH. After that it searches UID n+1:* and drops UIDs <= n.
+  - It fetches the 4 headers first, and the full body only if the filter passes. A 200 or duplicate moves the checkpoint. Any other result stops the round. A parse error is retried once, then skipped. A message that is gone is skipped.
+  - It reconnects after a lost connection. A login failure exits with a clear message.
+  - Logs hold UIDs, reasons, ticket ids and statuses only.
+  - Why: SPEC Part 7 and the owner's rule that the personal inbox is never read past the headers and never changed.
+- 2026-11-28 Part 7: sender.py:
+  - DryRunSender is split into _build_message and _record, with no change in behaviour.
+  - Adds a Sender Protocol and SmtpSender (smtp.gmail.com:465, app password). SmtpSender checks the allowlist first, so a recipient not on it is never contacted. It sets From, Date and Message-ID, writes the outbox row and .txt before sending, and sends with BODY=8BITMIME.
+  - When the reply was definitely not sent (connect, login or refused), it removes the row and file, so the ticket can be approved again.
+  - When the connection drops during send_message, it keeps the row ("delivery unknown, check Gmail Sent before re-sending"), so the reply can never be sent twice.
+  - A failed QUIT after a send is ignored.
+  - Why: SPEC outbound and the at-most-once rule. Keeping the row on an unknown outcome was the owner's choice.
+- 2026-11-28 Part 7: main.py make_sender picks DryRunSender when dry_run is true, else SmtpSender, and the startup log names the sender. approval.py type hints use Sender. .env.example lists the new names. Why: dry run stays the default and behaves as before.
+- 2026-11-28 Part 7 tests: 105 new cases, and the 3 cases of the old dry-run-refused config test were removed (dry run false is now allowed). 441 pass, 5 live skipped.
+  - test_gmail_poll.py uses a FakeIMAP that sets \Seen on a non-PEEK fetch, the way a real server does. It covers: first start on a 300-message inbox fetches nothing, new mail posted once, restart continues, flags never change, other senders and automated mail are fetched as headers only, a failed post keeps the checkpoint, duplicate, parse twice then skip, UIDVALIDITY reset, the n:* quirk, logs free of the password and email text, reconnect, and the app never imports the poller or imaplib.
+  - test_mail_parse.py covers the parser and the filter.
+  - SmtpSender tests (allowlist, second send, each failure type, password never in errors or logs).
+  - Webhook tests cover an SMTP approval that sends once and an allowlist failure that shows Send failed.
+  - Config tests.
+  - Live IMAP (EXAMINE only) and SMTP tests are marked live.
+  - Breaking readonly, PEEK, the filter, the first-start checkpoint, the allowlist or the keep-row rule each makes tests fail.
+  - Why: prove each Part 7 point.
