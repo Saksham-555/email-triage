@@ -99,3 +99,15 @@ Each entry: what we chose, what else we considered, why, and the trade-off. Newe
 ## D20. Review findings we chose not to fix (27 Nov)
 - Bare domains without http (for example "evil.com/claim") are not flagged. Detecting them reliably also catches ordinary text and email addresses, and a human approves every draft, which is the real control. The eval set will include a case.
 - setup_board.py is not all-or-nothing. It runs once per account; if it fails halfway, delete the half-built board by hand and run it again.
+
+## D21. The reply goes to the stored sender, not the board's Requester column (28 Nov)
+- Found by: Claude Code's Part 5 planning question.
+- Why: anyone with board access can edit the Requester column and redirect a client's reply. The address in our database came from the original email and cannot be changed from the board.
+- Trade-off: if the client asks to reply to a different address, that has to be a code or data change, not a board edit.
+
+## D22. Answer the webhook at once, do the work in the background (28 Nov)
+- Why: Monday should never wait on our API calls. The handler only checks the secret, records the event and returns 200; the approval runs right after.
+- Trade-off: if Monday's API is down at that moment, the approval does not happen and the board still says Approved. The manual approve endpoint is the fallback; production would use a queue with retries.
+
+## D23. "Sent" and "the board shows Sent" are two separate facts (28 Nov)
+- Why: a failed send must be retryable, but a reply that was sent must never be sent again just because the board update failed.

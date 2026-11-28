@@ -39,7 +39,8 @@ def test_settings_load_and_repr_hides_keys(monkeypatch):
     assert (settings.monday_api_token, settings.monday_api_version) == ("fake-monday-token", "2026-10")
     assert settings.slack_webhook_url == "https://hooks.slack.test/services/secret-path"
     text = repr(settings)
-    for secret in ("fake-groq-key", "test-inbound-key", "fake-monday-token", "secret-path"):
+    assert settings.monday_webhook_secret == "test-webhook-secret"
+    for secret in ("fake-groq-key", "test-inbound-key", "fake-monday-token", "secret-path", "test-webhook-secret"):
         assert secret not in text
 
 
@@ -78,3 +79,24 @@ def test_unknown_profile_raises(monkeypatch):
 def test_allowed_link_domains_parsed(monkeypatch):
     monkeypatch.setenv("ET_ALLOWED_LINK_DOMAINS", "Acme.com, calendly.com ,")
     assert load_settings().allowed_link_domains == ("acme.com", "calendly.com")
+
+
+def test_missing_webhook_secret_raises(monkeypatch):
+    monkeypatch.delenv("MONDAY_WEBHOOK_SECRET")
+    with pytest.raises(ConfigError, match="MONDAY_WEBHOOK_SECRET"):
+        load_settings()
+
+
+@pytest.mark.parametrize("value", ["false", "0", "no"])
+def test_dry_run_off_is_refused(monkeypatch, value):
+    monkeypatch.setenv("ET_DRY_RUN", value)
+    with pytest.raises(ConfigError, match="only ET_DRY_RUN=true is supported"):
+        load_settings()
+
+
+def test_dry_run_true_and_base_url(monkeypatch):
+    monkeypatch.setenv("ET_DRY_RUN", "TRUE")
+    monkeypatch.setenv("PUBLIC_BASE_URL", " https://demo.ngrok-free.dev/ ")
+    assert load_settings().public_base_url == "https://demo.ngrok-free.dev"
+    monkeypatch.delenv("PUBLIC_BASE_URL")
+    assert load_settings().public_base_url is None

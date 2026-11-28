@@ -1,20 +1,23 @@
 import dataclasses
 import hmac
 import logging
+import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Annotated
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 
 from app import store
 from app.alerts import alert_urgent, is_urgent
+from app.approval import approve
 from app.config import Settings, get_settings
 from app.llm import LLMClient, make_client
-from app.monday import BoardConfig, MondayClient, MondayError, load_board_config, push_ticket
+from app.monday import BoardConfig, MondayClient, MondayError, is_approved, load_board_config, push_ticket
 from app.policy import apply_policy
 from app.schema import InboundEmail
+from app.sender import DryRunSender
 from app.triage import run_triage
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -22,6 +25,19 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpx2").setLevel(logging.WARNING)
 log = logging.getLogger("email_triage")
+
+SECRET_IN_URL = re.compile(r"([?&]k=)[^&\s]*")
+
+
+class HideWebhookSecret(logging.Filter):
+    """uvicorn's access log prints the full path, and the webhook secret is in its query string."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.args = tuple(SECRET_IN_URL.sub(r"\1***", a) if isinstance(a, str) else a for a in record.args)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(HideWebhookSecret())
 
 ALERT_TIMEOUT_SECONDS = 5
 
@@ -31,6 +47,7 @@ class Integrations:
     monday: MondayClient
     board: BoardConfig
     alert_http: httpx.Client
+    sender: DryRunSender
 
     def close(self) -> None:
         self.monday.close()
@@ -46,7 +63,7 @@ async def lifespan(app: FastAPI):
     app.state.llm_client = make_client(settings.profile, settings.llm_api_key, settings.timeout_seconds)
     app.state.integrations = Integrations(
         MondayClient(settings.monday_api_token, settings.monday_api_version, settings.timeout_seconds),
-        board, httpx.Client(timeout=ALERT_TIMEOUT_SECONDS))
+        board, httpx.Client(timeout=ALERT_TIMEOUT_SECONDS), DryRunSender(settings.db_path))
     log.info("started with model profile %s", settings.profile.name)
     yield
     app.state.llm_client.close()
@@ -179,3 +196,49 @@ def sync(ticket_id: int, settings: SettingsDep, integ: IntegrationsDep) -> dict:
             log.warning("ticket_id=%s monday sync failed: %s", ticket_id, exc)
             raise HTTPException(status_code=502, detail=f"Monday push failed: {exc}") from exc
     return _response(store.get(settings.db_path, ticket_id))
+
+
+@app.post("/webhooks/monday")
+def monday_webhook(payload: dict, background: BackgroundTasks, settings: SettingsDep, integ: IntegrationsDep,
+                   k: str = "") -> dict:
+    """Checks the secret, answers the challenge, records the event and returns at once; the approval
+    runs after the response, so Monday never waits on our API calls."""
+    if not hmac.compare_digest(k.encode(), settings.monday_webhook_secret.encode()):
+        raise HTTPException(status_code=401, detail="invalid webhook secret")
+    if "challenge" in payload:
+        return {"challenge": payload["challenge"]}
+    event = payload.get("event") or {}
+    label = (event.get("value") or {}).get("label") or {}
+    trigger, board_id, column = event.get("triggerUuid"), str(event.get("boardId")), event.get("columnId")
+    item_id, user_id = str(event.get("pulseId")), str(event.get("userId"))
+    board = integ.board
+    if not trigger:
+        reason = "no triggerUuid"
+    elif not store.record_webhook_event(settings.db_path, trigger, item_id, user_id):
+        reason = "repeat"
+    elif board_id != board.board_id:
+        reason = "other board"
+    elif column != board.columns["status"]:
+        reason = "other column"
+    elif not is_approved(board, label.get("index"), label.get("text")):
+        reason = "not Approved"  # includes our own Sent and Send failed writes
+    else:
+        background.add_task(approve, settings.db_path, integ.monday, board, integ.sender, item_id, user_id)
+        return {}
+    log.info("webhook ignored reason=%s trigger=%s board=%s column=%s label=%s", reason, trigger, board_id,
+             column, label.get("index"))
+    return {}
+
+
+APPROVE_STATUS = {"sent": 200, "already_sent": 200, "sent_board_update_failed": 200, "board_update_failed": 200,
+                  "unknown_item": 404, "wrong_board": 409, "not_approved": 409, "empty_draft": 409,
+                  "in_progress": 409, "monday_error": 502, "send_failed": 502}
+
+
+@app.post("/items/{item_id}/approve", dependencies=auth)
+def approve_item(item_id: str, settings: SettingsDep, integ: IntegrationsDep) -> dict:
+    """Manual fallback for when the tunnel is down: the same checks and send as the webhook."""
+    result, ticket_id = approve(settings.db_path, integ.monday, integ.board, integ.sender, item_id, "manual")
+    if APPROVE_STATUS[result] != 200:
+        raise HTTPException(status_code=APPROVE_STATUS[result], detail=result)
+    return {"ticket_id": ticket_id, "item_id": item_id, "result": result}

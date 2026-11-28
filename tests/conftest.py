@@ -9,9 +9,11 @@ from app import config, monday
 from app.llm import LLMResult
 from app.main import Integrations, app, get_integrations, get_llm_client
 from app.monday import BoardConfig, MondayClient
+from app.sender import DryRunSender
 
 TEST_API_KEY = "test-inbound-key"
 TEST_MONDAY_TOKEN = "fake-monday-token"
+TEST_WEBHOOK_SECRET = "test-webhook-secret"
 SLACK_URL = "https://hooks.slack.test/services/secret-path"
 
 COLUMN_KEYS = ["status", "category", "urgency", "sentiment", "requester", "message_id", "received",
@@ -102,6 +104,9 @@ def test_env(request, monkeypatch, tmp_path):
     monkeypatch.setenv("ET_TIMEOUT_SECONDS", "5")
     monkeypatch.setenv("MONDAY_API_TOKEN", TEST_MONDAY_TOKEN)
     monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
+    monkeypatch.setenv("MONDAY_WEBHOOK_SECRET", TEST_WEBHOOK_SECRET)
+    monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
+    monkeypatch.delenv("ET_DRY_RUN", raising=False)
     board_file = tmp_path / "board_config.json"
     board_file.write_text(json.dumps(TEST_BOARD.__dict__))
     monkeypatch.setattr(monday, "BOARD_CONFIG_PATH", str(board_file))
@@ -128,6 +133,12 @@ class FakeMonday:
         self.draft_text = ""  # what the item's draft column holds when read back
         self.status_text = ""  # the item's Status label as a human may have set it
         self.next_id = 500
+        # What a fresh fetch of an item returns (Part 5): Approved on our board, with a human-edited draft.
+        self.fresh_board_id = "111"
+        self.fresh_status_index: int | None = 1
+        self.fresh_status_text = "Approved"
+        self.fresh_draft = "Edited by a human. Acme Leads"
+        self.fresh_found = True
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -139,6 +150,13 @@ class FakeMonday:
             self.next_id += 1
             item = {"id": str(self.next_id), "url": f"https://acme.monday.com/boards/111/pulses/{self.next_id}"}
             return httpx.Response(200, json={"data": {"create_item": item}})
+        if "board { id }" in query:  # monday.FETCH_ITEM
+            columns = [{"id": "col_status", "text": self.fresh_status_text, "index": self.fresh_status_index},
+                       {"id": "col_draft", "text": self.fresh_draft}]
+            items = [{"board": {"id": self.fresh_board_id}, "column_values": columns}] if self.fresh_found else []
+            return httpx.Response(200, json={"data": {"items": items}})
+        if "create_webhook" in query:
+            return httpx.Response(200, json={"data": {"create_webhook": {"id": "777"}}})
         if "items(" in query:
             columns = [{"id": "col_draft", "text": self.draft_text}, {"id": "col_status", "text": self.status_text}]
             return httpx.Response(200, json={"data": {"items": [{"column_values": columns}]}})
@@ -170,9 +188,10 @@ def fake_slack():
 
 
 @pytest.fixture
-def client(fake_llm, fake_monday, fake_slack):
+def client(fake_llm, fake_monday, fake_slack, tmp_path):
     integ = Integrations(MondayClient(TEST_MONDAY_TOKEN, "2026-10", 5, httpx.MockTransport(fake_monday.handler)),
-                         TEST_BOARD, httpx.Client(transport=httpx.MockTransport(fake_slack.handler)))
+                         TEST_BOARD, httpx.Client(transport=httpx.MockTransport(fake_slack.handler)),
+                         DryRunSender(str(tmp_path / "test.db"), str(tmp_path / "outbox")))
     app.dependency_overrides[get_integrations] = lambda: integ
     with TestClient(app) as c:
         c.headers["X-API-Key"] = TEST_API_KEY

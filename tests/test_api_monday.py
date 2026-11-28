@@ -280,7 +280,7 @@ def test_startup_fails_without_monday_token(monkeypatch):
 def test_old_database_gains_monday_column_and_keeps_rows(tmp_path):
     db = str(tmp_path / "old.db")
     # The schema as first built in Part 2, without any column added since.
-    added = ("claimed_at", "monday_item_id", "monday_synced_at", "alerted_at")
+    added = ("claimed_at", "monday_item_id", "monday_synced_at", "alerted_at", "sent_at", "sent_synced_at")
     old_schema = store.SCHEMA
     for name in added:
         old_schema = old_schema.replace(f"    {name} TEXT,\n", "")

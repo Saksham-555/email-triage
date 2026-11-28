@@ -31,6 +31,28 @@ CREATE TABLE IF NOT EXISTS emails (
     monday_item_id TEXT,
     monday_synced_at TEXT,
     alerted_at TEXT,
+    sent_at TEXT,
+    sent_synced_at TEXT,
+    created_at TEXT NOT NULL
+)
+"""
+EVENTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS webhook_events (
+    trigger_uuid TEXT PRIMARY KEY,
+    item_id TEXT,
+    user_id TEXT,
+    created_at TEXT NOT NULL
+)
+"""
+# One row per sent reply; UNIQUE ticket_id is a second guard against a double send.
+OUTBOX_SCHEMA = """
+CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id INTEGER NOT NULL UNIQUE,
+    to_email TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    in_reply_to TEXT NOT NULL,
+    body TEXT NOT NULL,
     created_at TEXT NOT NULL
 )
 """
@@ -40,7 +62,7 @@ CREATE TABLE IF NOT EXISTS emails (
 LEASE_SECONDS = 120
 PENDING_ERROR = "triage did not complete"
 # Columns added after Part 2's first schema.
-ADDED_COLUMNS = ("claimed_at", "monday_item_id", "monday_synced_at", "alerted_at")
+ADDED_COLUMNS = ("claimed_at", "monday_item_id", "monday_synced_at", "alerted_at", "sent_at", "sent_synced_at")
 
 
 def _now() -> str:
@@ -61,6 +83,8 @@ def _connect(db_path: str) -> sqlite3.Connection:
 def init_db(db_path: str) -> None:
     with closing(_connect(db_path)) as conn, conn:
         conn.execute(SCHEMA)
+        conn.execute(EVENTS_SCHEMA)
+        conn.execute(OUTBOX_SCHEMA)
         # A database made by an earlier part lacks later columns; add them and keep the rows.
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(emails)")}
         for name in ADDED_COLUMNS:
@@ -128,6 +152,58 @@ def set_monday_synced(db_path: str, ticket_id: int) -> None:
     """Call only after the item's columns and its Update are both written."""
     with closing(_connect(db_path)) as conn, conn:
         conn.execute("UPDATE emails SET monday_synced_at = ? WHERE id = ?", (_now(), ticket_id))
+
+
+def record_webhook_event(db_path: str, trigger_uuid: str, item_id: str | None, user_id: str | None) -> bool:
+    """False if this triggerUuid was seen before (Monday retries for 30 minutes)."""
+    try:
+        with closing(_connect(db_path)) as conn, conn:
+            conn.execute("INSERT INTO webhook_events (trigger_uuid, item_id, user_id, created_at) VALUES (?, ?, ?, ?)",
+                         (trigger_uuid, item_id, user_id, _now()))
+            return True
+    except sqlite3.IntegrityError:
+        return False
+
+
+def claim_send(db_path: str, ticket_id: int) -> bool:
+    """Claim the ticket's one send in one UPDATE, so two approvals cannot both send."""
+    with closing(_connect(db_path)) as conn, conn:
+        cur = conn.execute("UPDATE emails SET sent_at = ? WHERE id = ? AND sent_at IS NULL", (_now(), ticket_id))
+        return cur.rowcount == 1
+
+
+def release_send(db_path: str, ticket_id: int) -> None:
+    """Call only when the send itself failed, so the ticket can be approved again."""
+    with closing(_connect(db_path)) as conn, conn:
+        conn.execute("UPDATE emails SET sent_at = NULL WHERE id = ?", (ticket_id,))
+
+
+def set_sent_synced(db_path: str, ticket_id: int) -> None:
+    with closing(_connect(db_path)) as conn, conn:
+        conn.execute("UPDATE emails SET sent_synced_at = ? WHERE id = ?", (_now(), ticket_id))
+
+
+def add_outbox(db_path: str, ticket_id: int, to_email: str, subject: str, in_reply_to: str, body: str) -> None:
+    with closing(_connect(db_path)) as conn, conn:
+        conn.execute("INSERT INTO outbox (ticket_id, to_email, subject, in_reply_to, body, created_at)"
+                     " VALUES (?, ?, ?, ?, ?, ?)", (ticket_id, to_email, subject, in_reply_to, body, _now()))
+
+
+def delete_outbox(db_path: str, ticket_id: int) -> None:
+    with closing(_connect(db_path)) as conn, conn:
+        conn.execute("DELETE FROM outbox WHERE ticket_id = ?", (ticket_id,))
+
+
+def get_outbox(db_path: str, ticket_id: int) -> dict | None:
+    with closing(_connect(db_path)) as conn:
+        row = conn.execute("SELECT * FROM outbox WHERE ticket_id = ?", (ticket_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_by_item_id(db_path: str, item_id: str) -> dict | None:
+    with closing(_connect(db_path)) as conn:
+        row = conn.execute("SELECT * FROM emails WHERE monday_item_id = ?", (item_id,)).fetchone()
+    return _to_dict(row) if row else None
 
 
 def get(db_path: str, ticket_id: int) -> dict | None:

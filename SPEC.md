@@ -46,7 +46,7 @@ Run: `.venv\Scripts\python -m uvicorn app.main:app --port 8000`. Test: `.venv\Sc
 
 - Never use ANTHROPIC_* names (they clash with Claude Code's own variables).
 - ET_INBOUND_API_KEY, ET_TIMEOUT_SECONDS (30), ET_DB_PATH (triage.db), ET_COMPANY_NAME, ET_ALLOWED_LINK_DOMAINS (comma list).
-- Part 4+: MONDAY_API_TOKEN, MONDAY_API_VERSION (2026-10), SLACK_WEBHOOK_URL (optional). Part 5+: MONDAY_WEBHOOK_SECRET, ET_DRY_RUN (true).
+- Part 4+: MONDAY_API_TOKEN, MONDAY_API_VERSION (2026-10), SLACK_WEBHOOK_URL (optional). Part 5+: MONDAY_WEBHOOK_SECRET, PUBLIC_BASE_URL, ET_DRY_RUN (true).
 - Never log or print keys. Settings repr hides them.
 
 ## Data model (app/schema.py)
@@ -125,12 +125,16 @@ Processing lease: a new email is inserted as `processing` with `claimed_at` = no
 
 ## Approval webhook and send [Part 5]
 - POST /webhooks/monday?k=<MONDAY_WEBHOOK_SECRET>: check k with hmac.compare_digest. If body has "challenge", echo it. Dedupe on event.triggerUuid. Ignore any label except "Approved".
-- Do not trust the payload: re-fetch the item by pulseId, check board ID and that Status really is Approved, read the edited draft and requester email from the fresh data.
+- Do not trust the payload: re-fetch the item by pulseId, check board ID and that Status really is Approved, read the edited draft from the fresh data. The reply goes to the from_email stored in SQLite, not the board's Requester column, which anyone with board access can edit (owner's decision).
 - Claim the send once: `UPDATE emails SET sent_at = now WHERE id = ? AND sent_at IS NULL`; if no row changed, stop.
 - Sender: DryRunSender writes to the outbox table and outbox/<ticket_id>.txt with To, Subject "Re: ...", In-Reply-To and References headers. Then set Status Sent and Sent at (Idempotency-Key: sent:<item_id>). On error: Status "Send failed" and the Error column.
 - Manual fallback: POST /items/{item_id}/approve (X-API-Key) runs the same path, for when the tunnel is down.
 - Log the approving userId.
-- Local tunnel: ngrok free static domain.
+- Local tunnel: ngrok free dev domain (static across restarts). PUBLIC_BASE_URL in .env holds it.
+- scripts/register_webhook.py registers the webhook once with create_webhook (event change_status_column_value on the Status column), URL = PUBLIC_BASE_URL + /webhooks/monday?k=<secret> (max 255 characters), and saves the webhook id in board_config.json. The server and tunnel must be running, because Monday sends the challenge at registration.
+- The webhook handler only checks the secret, answers the challenge, records triggerUuid and returns 200; the approval work runs after the response (FastAPI BackgroundTasks), so Monday never waits on our API calls.
+- Two separate facts: whether the reply was sent, and whether the board shows it. If the send itself fails, the ticket stays re-approvable (Status "Send failed"). If the send succeeded but writing "Sent" to Monday failed, it must never send again.
+- Only a ticket whose item is linked in SQLite (monday_item_id) can be sent, and only if the fresh draft is non-empty. A failed triage with a draft a human typed may be approved.
 
 ## Evals [Part 6]
 - evals/emails.jsonl: about 30 emails labelled by the owner: expected category, urgency, escalate (bool). Includes injection attempts, an opt-out, spam, non-English, very long, empty-subject cases.

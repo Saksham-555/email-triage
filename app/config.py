@@ -50,6 +50,8 @@ class Settings:
     monday_api_token: str = field(repr=False)
     monday_api_version: str
     slack_webhook_url: str | None = field(repr=False)
+    monday_webhook_secret: str = field(repr=False)
+    public_base_url: str | None
 
 
 def _required(name: str) -> str:
@@ -66,6 +68,9 @@ def load_settings() -> Settings:
         raise ConfigError(f"ET_MODEL_PROFILE must be one of {', '.join(PROFILES)}")
     profile = PROFILES[profile_name]
     domains = os.environ.get("ET_ALLOWED_LINK_DOMAINS", "")
+    # There is no real sender yet, so a run with dry run off must not look as if mail went out.
+    if os.environ.get("ET_DRY_RUN", "true").strip().lower() != "true":
+        raise ConfigError("only ET_DRY_RUN=true is supported")
     return Settings(
         profile=profile,
         llm_api_key=_required(profile.key_env),
@@ -77,6 +82,8 @@ def load_settings() -> Settings:
         monday_api_token=_required("MONDAY_API_TOKEN"),
         monday_api_version=os.environ.get("MONDAY_API_VERSION", "2026-10").strip(),
         slack_webhook_url=os.environ.get("SLACK_WEBHOOK_URL", "").strip() or None,
+        monday_webhook_secret=_required("MONDAY_WEBHOOK_SECRET"),
+        public_base_url=os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/") or None,
     )
 
 

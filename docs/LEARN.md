@@ -177,3 +177,23 @@ Two findings were about our rules missing real-world wording: opt-outs like "don
 We skipped two. Spotting web addresses written without "http" is unreliable and would flag ordinary text, and the human approval already covers that risk. And the one-time board setup script does not need to be all-or-nothing.
 
 What to say: "The second review found that an unexpected error could skip an urgent alert. I made the alert independent of the Monday push, made alerts and pushes exactly-once and repairable, and widened the opt-out and promise rules, with a test for every new phrasing."
+
+## Part 5, the approval loop
+
+This is the heart of the design: the AI never sends anything. A person clicks Approved on the Monday board, and only that click makes the reply go out.
+
+When the status changes, Monday calls our service (a webhook) through the ngrok tunnel. The service does very little in that moment: it checks the secret in the address, answers Monday's one-time "challenge" when the webhook is first registered, records the event's unique ID so a repeat delivery is ignored, and replies "200 OK" straight away. The real work happens just after, in the background, so Monday is never kept waiting.
+
+That background work trusts nothing in Monday's message. It looks the item up in our own database, then asks the Monday API for the item's current state: is it on our board, is the status really Approved, and what does the draft say now? It sends the draft as it is on the board at that moment, so a human's edits are what goes out. And it sends to the sender address stored in our database, never to the Requester column on the board, because anyone with board access could edit that column to redirect a client's reply.
+
+Sending happens at most once, with two locks. First, a database claim ("set sent_at only if it is still empty") so two approvals at the same moment cannot both send. Second, the outbox table allows only one row per ticket. Then the board is updated to "Sent" with the time. The design keeps two facts separate: whether the reply was sent, and whether the board shows it. If sending fails, the claim is released and the board says "Send failed" with the reason, so a person can approve again. If sending worked but the board update failed, it will never send again; approving again just repairs the board.
+
+Some smaller choices worth knowing. Our own "Sent" update also fires a webhook; it is ignored because only "Approved" counts, and every ignored event is logged with the reason so nothing is silently lost. The web server normally prints every address it receives, which would print the webhook secret, so a log filter replaces it with ***. Sending is a dry run for now: the reply is written as a real email file in the outbox folder, with the right headers so it would thread under the original email. The app refuses to start with dry run switched off, so nobody can believe real email went out. And a manual approve endpoint does the same job if the tunnel is down.
+
+Live proof: Claude Code edited ticket 1's draft on the board and set it to Approved through the API. Within seconds, outbox/1.txt appeared, addressed to the original sender, subject "Re: Bad leads again", threaded to the original Message-ID, containing the edited text rather than the AI's version. The board then showed "Sent". 323 tests pass.
+
+What to say: "The AI drafts, the human decides. A click on Approved triggers a webhook; the service re-checks everything with Monday rather than trusting the message, sends the human-edited text exactly once to the original sender, and marks the board Sent. Send failures can be retried; a sent reply can never be sent twice."
+
+The first human approvals worked the same way. In the browser, the drafts for "Invoice question" and the STOP ticket were edited and set to Approved. The server log showed each webhook arriving with the secret hidden as k=***, the approval running with result=sent and the approver's Monday user ID, and then our own "Sent" update arriving as a second webhook and being ignored ("reason=not Approved", label 6 is Sent). outbox/2.txt contained the human's edited text, signed "Saksham", addressed to the original sender.
+
+One detail in that file: apostrophes appear as "=E2=80=99". That is quoted-printable encoding, the standard way email carries characters like the curly apostrophe; any email program shows it normally. It only looks odd in a raw text file.

@@ -27,6 +27,11 @@ COLUMN_TEXTS = """query ($item: ID!, $columns: [String!]) {
   items(ids: [$item]) { column_values(ids: $columns) { id text } } }"""
 CREATE_UPDATE = """mutation ($item: ID!, $body: String!) { create_update(item_id: $item, body: $body) { id } }"""
 DELETE_ITEM = """mutation ($item: ID!) { delete_item(item_id: $item) { id } }"""
+FETCH_ITEM = """query ($item: ID!, $columns: [String!]) {
+  items(ids: [$item]) { board { id } column_values(ids: $columns) { id text ... on StatusValue { index } } } }"""
+CREATE_WEBHOOK = """mutation ($board: ID!, $url: String!, $config: JSON!) {
+  create_webhook(board_id: $board, url: $url, event: change_status_column_value, config: $config) { id } }"""
+APPROVED = "Approved"
 
 
 class MondayError(Exception):
@@ -93,8 +98,25 @@ class MondayClient:
                                                     "values": json.dumps(values)}, idempotency_key)
         return data["create_item"]["id"], data["create_item"]["url"], replayed
 
-    def change_columns(self, board_id: str, item_id: str, values: dict) -> None:
-        self.execute(CHANGE_COLUMNS, {"board": board_id, "item": item_id, "values": json.dumps(values)})
+    def change_columns(self, board_id: str, item_id: str, values: dict, idempotency_key: str | None = None) -> None:
+        self.execute(CHANGE_COLUMNS, {"board": board_id, "item": item_id, "values": json.dumps(values)},
+                     idempotency_key)
+
+    def fetch_item(self, item_id: str, board: "BoardConfig") -> "FreshItem":
+        status_col, draft_col = board.columns["status"], board.columns["draft"]
+        data, _ = self.execute(FETCH_ITEM, {"item": item_id, "columns": [status_col, draft_col]})
+        if not data["items"]:
+            raise MondayError("item not found")
+        item = data["items"][0]
+        columns = {c["id"]: c for c in item["column_values"]}
+        status = columns[status_col]
+        return FreshItem(str(item["board"]["id"]), status.get("index"), status["text"] or "",
+                         columns[draft_col]["text"] or "")
+
+    def create_webhook(self, board_id: str, url: str, column_id: str) -> str:
+        config = {"columnId": column_id, "columnValue": {"$any$": True}}
+        data, _ = self.execute(CREATE_WEBHOOK, {"board": board_id, "url": url, "config": json.dumps(config)})
+        return str(data["create_webhook"]["id"])
 
     def column_texts(self, item_id: str, column_ids: list[str]) -> dict[str, str]:
         data, _ = self.execute(COLUMN_TEXTS, {"item": item_id, "columns": column_ids})
@@ -118,6 +140,22 @@ class BoardConfig:
     group_id: str
     columns: dict[str, str]  # our key -> Monday column id
     labels: dict[str, dict[str, int]]  # column key -> label text -> label id
+    webhook_id: str | None = None  # saved by scripts/register_webhook.py
+
+
+@dataclass(frozen=True)
+class FreshItem:
+    board_id: str
+    status_index: int | None
+    status_text: str
+    draft: str
+
+
+def is_approved(board: BoardConfig, label_id: int | None, label_text: str | None) -> bool:
+    """Compare by label id; only if Monday sent no id, by the label text."""
+    if label_id is not None:
+        return label_id == board.labels["status"][APPROVED]
+    return label_text == APPROVED
 
 
 def load_board_config() -> BoardConfig:
@@ -171,6 +209,14 @@ def column_values(record: dict, board: BoardConfig, include_draft: bool = True,
         if include_draft:
             values[col["draft"]] = {"text": triage["draft_reply"]}
     return values
+
+
+def sent_values(board: BoardConfig, now: str) -> dict:
+    return {board.columns["status"]: {"index": board.labels["status"]["Sent"]}, board.columns["sent_at"]: _date(now)}
+
+
+def send_failed_values(board: BoardConfig, error: str) -> dict:
+    return {board.columns["status"]: {"index": board.labels["status"]["Send failed"]}, board.columns["error"]: error}
 
 
 def update_body(record: dict) -> str:
