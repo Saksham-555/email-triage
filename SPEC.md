@@ -128,6 +128,10 @@ Processing lease: a new email is inserted as `processing` with `claimed_at` = no
 - Do not trust the payload: re-fetch the item by pulseId, check board ID and that Status really is Approved, read the edited draft from the fresh data. The reply goes to the from_email stored in SQLite, not the board's Requester column, which anyone with board access can edit (owner's decision).
 - Claim the send once: `UPDATE emails SET sent_at = now WHERE id = ? AND sent_at IS NULL`; if no row changed, stop.
 - Sender: DryRunSender writes to the outbox table and outbox/<ticket_id>.txt with To, Subject "Re: ...", In-Reply-To and References headers. Then set Status Sent and Sent at (Idempotency-Key: sent:<item_id>). On error: Status "Send failed" and the Error column.
+- Sending is at-most-once by design: a reply sent twice to a client is worse than a reply that waits for a person. So a send claim never expires on its own; if the server dies mid-send, the ticket stays claimed and a person checks it.
+- If a background approval ends in monday_error, send_failed, board_update_failed or sent_board_update_failed, log it at ERROR and send the same kind of alert as an urgent ticket (Slack or WARNING), with the item link and the result, so a person knows to retry with the manual approve endpoint. Never silent.
+- A human approval overrides flags, including opt_out: the person on the board decides. Replying to a client who relayed a lead's opt-out is expected; the flag makes sure a human looked first.
+- The outbox file is written as readable UTF-8 text (8bit), not quoted-printable.
 - Manual fallback: POST /items/{item_id}/approve (X-API-Key) runs the same path, for when the tunnel is down.
 - Log the approving userId.
 - Local tunnel: ngrok free dev domain (static across restarts). PUBLIC_BASE_URL in .env holds it.

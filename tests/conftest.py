@@ -139,6 +139,7 @@ class FakeMonday:
         self.fresh_status_text = "Approved"
         self.fresh_draft = "Edited by a human. Acme Leads"
         self.fresh_found = True
+        self.fresh_missing_column: str | None = None  # a column id the fresh fetch leaves out
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -153,7 +154,10 @@ class FakeMonday:
         if "board { id }" in query:  # monday.FETCH_ITEM
             columns = [{"id": "col_status", "text": self.fresh_status_text, "index": self.fresh_status_index},
                        {"id": "col_draft", "text": self.fresh_draft}]
-            items = [{"board": {"id": self.fresh_board_id}, "column_values": columns}] if self.fresh_found else []
+            columns = [c for c in columns if c["id"] != self.fresh_missing_column]
+            item = {"url": "https://acme.monday.com/boards/111/pulses/501", "board": {"id": self.fresh_board_id},
+                    "column_values": columns}
+            items = [item] if self.fresh_found else []
             return httpx.Response(200, json={"data": {"items": items}})
         if "create_webhook" in query:
             return httpx.Response(200, json={"data": {"create_webhook": {"id": "777"}}})

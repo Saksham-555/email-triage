@@ -28,7 +28,7 @@ COLUMN_TEXTS = """query ($item: ID!, $columns: [String!]) {
 CREATE_UPDATE = """mutation ($item: ID!, $body: String!) { create_update(item_id: $item, body: $body) { id } }"""
 DELETE_ITEM = """mutation ($item: ID!) { delete_item(item_id: $item) { id } }"""
 FETCH_ITEM = """query ($item: ID!, $columns: [String!]) {
-  items(ids: [$item]) { board { id } column_values(ids: $columns) { id text ... on StatusValue { index } } } }"""
+  items(ids: [$item]) { url board { id } column_values(ids: $columns) { id text ... on StatusValue { index } } } }"""
 CREATE_WEBHOOK = """mutation ($board: ID!, $url: String!, $config: JSON!) {
   create_webhook(board_id: $board, url: $url, event: change_status_column_value, config: $config) { id } }"""
 APPROVED = "Approved"
@@ -109,9 +109,11 @@ class MondayClient:
             raise MondayError("item not found")
         item = data["items"][0]
         columns = {c["id"]: c for c in item["column_values"]}
+        if status_col not in columns or draft_col not in columns:  # a column was deleted on the board
+            raise MondayError("status or draft column missing")
         status = columns[status_col]
         return FreshItem(str(item["board"]["id"]), status.get("index"), status["text"] or "",
-                         columns[draft_col]["text"] or "")
+                         columns[draft_col]["text"] or "", item["url"])
 
     def create_webhook(self, board_id: str, url: str, column_id: str) -> str:
         config = {"columnId": column_id, "columnValue": {"$any$": True}}
@@ -149,6 +151,7 @@ class FreshItem:
     status_index: int | None
     status_text: str
     draft: str
+    url: str | None = None
 
 
 def is_approved(board: BoardConfig, label_id: int | None, label_text: str | None) -> bool:

@@ -53,8 +53,15 @@ def test_refuses_a_url_over_255_characters(fake, monkeypatch):
     assert fake.requests == []
 
 
-@pytest.mark.parametrize("name", ["PUBLIC_BASE_URL", "MONDAY_WEBHOOK_SECRET"])
-def test_refuses_without_base_url_or_secret(fake, monkeypatch, name):
+def test_secret_is_url_encoded(fake, monkeypatch):
+    monkeypatch.setenv("MONDAY_WEBHOOK_SECRET", "a&b#c+d%e f")
+    register_webhook.main()
+    [request] = fake.requests
+    assert request["variables"]["url"] == "https://demo.ngrok-free.dev/webhooks/monday?k=a%26b%23c%2Bd%25e%20f"
+
+
+@pytest.mark.parametrize("name", ["PUBLIC_BASE_URL", "MONDAY_WEBHOOK_SECRET", "MONDAY_API_TOKEN"])
+def test_refuses_without_base_url_secret_or_token(fake, monkeypatch, name):
     monkeypatch.delenv(name)
     with pytest.raises(SystemExit, match="must be set"):
         register_webhook.main()

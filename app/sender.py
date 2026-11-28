@@ -34,7 +34,7 @@ class DryRunSender:
             msg["Subject"] = reply_subject(subject)
             msg["In-Reply-To"] = angle(message_id)
             msg["References"] = angle(message_id)
-            msg.set_content(body)
+            msg.set_content(body, cte="8bit")  # readable UTF-8, not quoted-printable
         except ValueError as exc:
             raise SendError(type(exc).__name__) from exc
         # The row comes first: its UNIQUE ticket_id stops a second send before any file is touched.
@@ -44,7 +44,8 @@ class DryRunSender:
             raise SendError(type(exc).__name__) from exc
         try:
             self.outbox_dir.mkdir(exist_ok=True)
-            (self.outbox_dir / f"{ticket_id}.txt").write_text(msg.as_string(), encoding="utf-8")
+            # as_bytes: as_string would re-encode an 8bit UTF-8 body as base64.
+            (self.outbox_dir / f"{ticket_id}.txt").write_bytes(msg.as_bytes())
         except OSError as exc:
             store.delete_outbox(self.db_path, ticket_id)  # no file means not sent
             raise SendError(type(exc).__name__) from exc

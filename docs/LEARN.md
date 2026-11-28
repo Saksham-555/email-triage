@@ -197,3 +197,13 @@ What to say: "The AI drafts, the human decides. A click on Approved triggers a w
 The first human approvals worked the same way. In the browser, the drafts for "Invoice question" and the STOP ticket were edited and set to Approved. The server log showed each webhook arriving with the secret hidden as k=***, the approval running with result=sent and the approver's Monday user ID, and then our own "Sent" update arriving as a second webhook and being ignored ("reason=not Approved", label 6 is Sent). outbox/2.txt contained the human's edited text, signed "Saksham", addressed to the original sender.
 
 One detail in that file: apostrophes appear as "=E2=80=99". That is quoted-printable encoding, the standard way email carries characters like the curly apostrophe; any email program shows it normally. It only looks odd in a raw text file.
+
+## Part 5, the third Opus review: at-most-once versus at-least-once
+
+The review found no high issues and two medium ones, and the first is a classic interview topic. If the server crashed in the instant between claiming a send and writing the reply, the ticket would stay claimed forever and could not be approved again. The reviewer suggested letting the claim expire, like the triage lease. We deliberately did not. With a real email service, the crash could happen after the email left but before we recorded it; an expiring claim would then send the same email twice. Systems have to choose: at-most-once (never duplicate, sometimes needs a person) or at-least-once (never lose, sometimes duplicates). For triage, running the AI twice is harmless, so the lease expires. For emails to clients, a duplicate is the worse failure, so sending is at-most-once.
+
+The second finding was real and fixed. Because the webhook answers Monday before doing the work, a failure during the approval (for example, Monday's API timing out) would have left the board on "Approved" with nobody knowing. Now any failed approval is logged as an error and raises an alert with the item link, so a person can retry with the manual approve endpoint.
+
+We also decided, and wrote down, that a human approval overrides the opt_out flag. The flag makes sure a person looks first; it does not forbid replying, because a client who relays a lead's STOP should get a confirmation.
+
+What to say: "I chose at-most-once delivery for client emails, because a duplicate email is worse than a reply that waits for a human, while triage uses an expiring lease because re-running the AI is harmless. And no failure in the background is silent: it raises an alert with the link to fix it."

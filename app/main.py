@@ -11,7 +11,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Re
 
 from app import store
 from app.alerts import alert_urgent, is_urgent
-from app.approval import approve
+from app.approval import approve, approve_in_background
 from app.config import Settings, get_settings
 from app.llm import LLMClient, make_client
 from app.monday import BoardConfig, MondayClient, MondayError, is_approved, load_board_config, push_ticket
@@ -223,7 +223,8 @@ def monday_webhook(payload: dict, background: BackgroundTasks, settings: Setting
     elif not is_approved(board, label.get("index"), label.get("text")):
         reason = "not Approved"  # includes our own Sent and Send failed writes
     else:
-        background.add_task(approve, settings.db_path, integ.monday, board, integ.sender, item_id, user_id)
+        background.add_task(approve_in_background, settings.db_path, integ.monday, board, integ.sender, item_id,
+                            user_id, settings.slack_webhook_url, integ.alert_http)
         return {}
     log.info("webhook ignored reason=%s trigger=%s board=%s column=%s label=%s", reason, trigger, board_id,
              column, label.get("index"))
@@ -238,7 +239,8 @@ APPROVE_STATUS = {"sent": 200, "already_sent": 200, "sent_board_update_failed": 
 @app.post("/items/{item_id}/approve", dependencies=auth)
 def approve_item(item_id: str, settings: SettingsDep, integ: IntegrationsDep) -> dict:
     """Manual fallback for when the tunnel is down: the same checks and send as the webhook."""
-    result, ticket_id = approve(settings.db_path, integ.monday, integ.board, integ.sender, item_id, "manual")
-    if APPROVE_STATUS[result] != 200:
-        raise HTTPException(status_code=APPROVE_STATUS[result], detail=result)
-    return {"ticket_id": ticket_id, "item_id": item_id, "result": result}
+    approval = approve(settings.db_path, integ.monday, integ.board, integ.sender, item_id, "manual")
+    if APPROVE_STATUS[approval.result] != 200:
+        raise HTTPException(status_code=APPROVE_STATUS[approval.result], detail=approval.result)
+    return {"ticket_id": approval.ticket_id, "item_id": item_id, "result": approval.result,
+            "board_updated": approval.board_updated}

@@ -111,3 +111,17 @@ Each entry: what we chose, what else we considered, why, and the trade-off. Newe
 
 ## D23. "Sent" and "the board shows Sent" are two separate facts (28 Nov)
 - Why: a failed send must be retryable, but a reply that was sent must never be sent again just because the board update failed.
+
+## D24. Sending is at-most-once; a stuck send waits for a person (28 Nov, from the Part 5 review)
+- Found by: Opus review finding 1 (a crash between claiming and sending leaves the ticket claimed for good).
+- Considered: letting the claim expire after a few minutes, like the triage lease.
+- Why not: with a real email sender, the crash could happen after the email went out but before we recorded it. An expiring claim would then send it a second time. For client email, a duplicate is worse than a short wait for a person, so we chose at-most-once. The triage lease can expire because re-running the AI is harmless; re-sending an email is not.
+- Trade-off: a rare stuck ticket needs a human check.
+
+## D25. A failed background approval is never silent (28 Nov, from the Part 5 review)
+- Found by: Opus review finding 2. The webhook is answered before the approval runs, so if Monday's API fails at that moment the board just stays on Approved.
+- Chosen: any failed approval is logged at ERROR and sends an alert with the item link, telling a person to use the manual approve endpoint.
+
+## D26. A human approval overrides the opt-out flag (28 Nov)
+- Found by: Opus review finding 6.
+- Why: the flag exists to make sure a human looks first, not to block every reply. A client who relays a lead's STOP should get a confirmation. The person on the board makes that call, and the approval is logged with their user ID.

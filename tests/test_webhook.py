@@ -7,7 +7,7 @@ import pytest
 from app import config, main, store
 from app.llm import LLMError
 from app.schema import InboundEmail
-from tests.conftest import TEST_WEBHOOK_SECRET, ok_result
+from tests.conftest import SLACK_URL, TEST_WEBHOOK_SECRET, ok_result
 
 EMAIL = {"message_id": "<abc@example.com>", "from_email": "client@example.com", "from_name": "Dana",
          "subject": "Invoice", "body": "Why does the invoice show 120 leads?"}
@@ -204,7 +204,7 @@ def test_sent_but_board_write_failed_never_sends_again(client, ticket, fake_mond
     fake_monday.failing = None
     fake_monday.requests.clear()
     resp = client.post("/items/501/approve")  # the manual fallback repairs the board
-    assert (resp.status_code, resp.json()["result"]) == (200, "already_sent")
+    assert (resp.status_code, resp.json()["result"], resp.json()["board_updated"]) == (200, "already_sent", True)
     assert board_writes(fake_monday)[0]["values"]["col_status"] == {"index": SENT}
     assert client.get(f"/emails/{ticket}").json()["sent_synced_at"] is not None
     assert len(fake_monday.ops("board { id }")) == 1
@@ -234,6 +234,61 @@ def test_monday_down_still_returns_200_and_sends_nothing(client, ticket, fake_mo
     assert "item fetch failed: ConnectError" in caplog.text and "result=monday_error" in caplog.text
 
 
+def _break_board_write_after_first_send(client, fake_monday, tmp_path):
+    hook(client, event(trigger="t-0"))
+    fake_monday.failing = "change_multiple_column_values"
+
+
+FAILED_APPROVALS = [
+    (lambda c, m, p: setattr(m, "down", True), "monday_error", "monday=501"),
+    (lambda c, m, p: (p / "outbox").write_text("a file where the folder should be"), "send_failed",
+     "monday=https://acme.monday.com/boards/111/pulses/501"),
+    (_break_board_write_after_first_send, "board_update_failed",
+     "monday=https://acme.monday.com/boards/111/pulses/501"),
+    (lambda c, m, p: setattr(m, "failing", "change_multiple_column_values"), "sent_board_update_failed",
+     "monday=https://acme.monday.com/boards/111/pulses/501"),
+]
+
+
+@pytest.mark.parametrize("setup, result, link", FAILED_APPROVALS)
+def test_failed_background_approval_logs_error_and_alerts(client, ticket, fake_monday, tmp_path, caplog,
+                                                          setup, result, link):
+    setup(client, fake_monday, tmp_path)
+    with caplog.at_level(logging.INFO):
+        assert hook(client, event()).status_code == 200
+    [error] = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert f"ticket_id={ticket}" in error.getMessage() and f"result={result}" in error.getMessage()
+    [alert] = [r.getMessage() for r in caplog.records if r.levelname == "WARNING" and "APPROVAL FAILED" in r.getMessage()]
+    assert alert == f"APPROVAL FAILED ticket_id={ticket} result={result} {link}"
+    assert EMAIL["from_email"] not in caplog.text and fake_monday.fresh_draft not in caplog.text
+
+
+def test_failed_background_approval_posts_to_slack(client, ticket, fake_monday, fake_slack, monkeypatch):
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", SLACK_URL)
+    config.get_settings.cache_clear()
+    fake_monday.failing = "change_multiple_column_values"
+    hook(client, event())
+    [post] = fake_slack.posts
+    assert post["json"] == {"text": f"APPROVAL FAILED ticket_id={ticket} result=sent_board_update_failed "
+                                    "monday=https://acme.monday.com/boards/111/pulses/501"}
+
+
+@pytest.mark.parametrize("setup", [lambda m: None, lambda m: setattr(m, "fresh_status_index", 0)])
+def test_successful_or_ignored_approval_does_not_alert(client, ticket, fake_monday, caplog, setup):
+    setup(fake_monday)
+    with caplog.at_level(logging.INFO):
+        hook(client, event())
+    assert "APPROVAL FAILED" not in caplog.text
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+def test_manual_approve_failure_is_returned_not_alerted(client, ticket, fake_monday, caplog):
+    fake_monday.down = True
+    with caplog.at_level(logging.INFO):
+        assert client.post("/items/501/approve").status_code == 502
+    assert "APPROVAL FAILED" not in caplog.text
+
+
 def test_access_log_hides_the_webhook_secret():
     record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
                                ("127.0.0.1:5000", "POST", f"/webhooks/monday?k={TEST_WEBHOOK_SECRET}&x=1", "1.1",
@@ -257,7 +312,8 @@ def test_manual_approve_needs_api_key(client, ticket, fake_monday):
 def test_manual_approve_sends_once(client, ticket, fake_monday, caplog):
     with caplog.at_level(logging.INFO):
         resp = client.post("/items/501/approve")
-    assert (resp.status_code, resp.json()) == (200, {"ticket_id": ticket, "item_id": "501", "result": "sent"})
+    assert (resp.status_code, resp.json()) == (200, {"ticket_id": ticket, "item_id": "501", "result": "sent",
+                                                     "board_updated": True})
     assert store.get_outbox(db(), ticket)["body"] == fake_monday.fresh_draft
     assert "user_id=manual result=sent" in caplog.text
     again = client.post("/items/501/approve")
@@ -271,12 +327,24 @@ def test_manual_approve_sends_once(client, ticket, fake_monday, caplog):
     (lambda m: setattr(m, "fresh_board_id", "999"), 409, "wrong_board"),
     (lambda m: setattr(m, "fresh_found", False), 502, "monday_error"),
     (lambda m: setattr(m, "down", True), 502, "monday_error"),
+    (lambda m: setattr(m, "fresh_missing_column", "col_draft"), 502, "monday_error"),
+    (lambda m: setattr(m, "fresh_missing_column", "col_status"), 502, "monday_error"),
 ])
 def test_manual_approve_runs_the_same_checks(client, ticket, fake_monday, setup, status, detail):
     setup(fake_monday)
     resp = client.post("/items/501/approve")
     assert (resp.status_code, resp.json()["detail"]) == (status, detail)
     assert store.get_outbox(db(), ticket) is None
+
+
+@pytest.mark.parametrize("first_send", [True, False])
+def test_manual_approve_says_when_the_board_was_not_updated(client, ticket, fake_monday, first_send):
+    if not first_send:
+        client.post("/items/501/approve")
+    fake_monday.failing = "change_multiple_column_values"
+    resp = client.post("/items/501/approve")
+    expected = "sent_board_update_failed" if first_send else "board_update_failed"
+    assert (resp.status_code, resp.json()["result"], resp.json()["board_updated"]) == (200, expected, False)
 
 
 def test_manual_approve_unknown_item_is_404(client, ticket):
@@ -304,3 +372,13 @@ def test_webhook_event_recorded_once(tmp_path):
     store.init_db(path)
     assert store.record_webhook_event(path, "t-1", "501", "42") is True
     assert store.record_webhook_event(path, "t-1", "501", "42") is False
+
+
+def test_url_encoded_secret_from_register_script_is_accepted(client, monkeypatch):
+    from scripts.register_webhook import webhook_url
+    secret = "a&b#c+d%e f"
+    monkeypatch.setenv("MONDAY_WEBHOOK_SECRET", secret)
+    config.get_settings.cache_clear()
+    path = webhook_url("http://testserver", secret).removeprefix("http://testserver")
+    assert client.post(path, json={"challenge": "x"}).json() == {"challenge": "x"}
+    assert client.post("/webhooks/monday?k=a&b#c+d%e f", json={"challenge": "x"}).status_code == 401

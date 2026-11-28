@@ -26,6 +26,15 @@ def test_writes_file_and_row_with_reply_headers(db, tmp_path):
         "client@example.com", "Re: Invoice", "<abc@example.com>", "Hi, the edited reply.")
 
 
+def test_file_is_readable_utf8_not_quoted_printable(db, tmp_path):
+    body = "We’ll check your leads today. " * 4  # a curly apostrophe and a line over 78 characters
+    DryRunSender(db, str(tmp_path / "outbox")).send(7, "client@example.com", "Invoice", "<abc@example.com>", body)
+    text = (tmp_path / "outbox" / "7.txt").read_text(encoding="utf-8")
+    assert "Content-Transfer-Encoding: 8bit\n" in text
+    assert "We’ll check your leads today." in text
+    assert body.strip() in text
+
+
 @pytest.mark.parametrize("subject, expected", [("Re: Invoice", "Re: Invoice"), ("RE: x", "RE: x"),
                                                ("", "Re:"), ("  Leads ", "Re: Leads")])
 def test_reply_subject_not_doubled(subject, expected):
