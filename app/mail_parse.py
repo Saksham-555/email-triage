@@ -13,6 +13,7 @@ from app.schema import InboundEmail
 HEADER_FIELDS = "FROM AUTO-SUBMITTED PRECEDENCE LIST-UNSUBSCRIBE"
 MAX_BODY = 10000
 MAX_SUBJECT = 300
+MAX_MESSAGE_ID = 998  # the InboundEmail limit
 EMPTY_BODY = "(no text content)"
 AUTOMATED_PRECEDENCE = ("bulk", "list", "junk")
 
@@ -113,7 +114,9 @@ def parse_message(raw: bytes, uidvalidity: int, uid: int) -> InboundEmail:
         msg = email.message_from_bytes(raw, policy=policy.default)  # decodes RFC 2047 headers
         name, address = _sender(msg)
         # A stable stand-in keeps the app's Message-ID dedupe working across restarts.
-        message_id = str(msg.get("Message-ID") or "").strip() or f"<uid-{uidvalidity}-{uid}@email-triage.local>"
+        message_id = str(msg.get("Message-ID") or "").strip()
+        if not message_id or len(message_id) > MAX_MESSAGE_ID:
+            message_id = f"<uid-{uidvalidity}-{uid}@email-triage.local>"
         return InboundEmail(
             message_id=message_id,
             from_email=address,

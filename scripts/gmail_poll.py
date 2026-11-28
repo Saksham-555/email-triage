@@ -7,6 +7,9 @@ message is read up to a few headers only, and past them only if its sender passe
 The app does not import this file and works the same without it."""
 import imaplib
 import logging
+import re
+import sqlite3
+import ssl
 import time
 from collections.abc import Callable
 
@@ -30,10 +33,13 @@ class PollError(Exception):
     """An IMAP reply we cannot use; the round stops and the connection is opened again."""
 
 
-def _literal(data: list) -> bytes | None:
+def _literal(data: list, uid: int) -> bytes | None:
     """The message bytes from an imaplib FETCH reply, or None if the message no longer exists."""
     for item in data:
         if isinstance(item, tuple):  # imaplib returns (header, literal) tuples mixed with bytes
+            match = re.search(rb"\bUID (\d+)", item[0])
+            if match is None or int(match[1]) != uid:
+                raise PollError("fetch reply for another message")
             return item[1]
     return None
 
@@ -82,7 +88,7 @@ class Poller:
         while True:
             try:
                 self.poll_once()
-            except (imaplib.IMAP4.error, OSError, PollError) as exc:
+            except (imaplib.IMAP4.error, OSError, PollError, sqlite3.Error) as exc:
                 log.warning("poll round failed: %s; reconnecting next round", type(exc).__name__)
                 self.disconnect()
             sleep(self.settings.poll_seconds)
@@ -105,7 +111,7 @@ class Poller:
         typ, data = self.imap.uid("FETCH", str(uid), f"({item})")
         if typ != "OK":
             raise PollError("fetch failed")
-        return _literal(data)
+        return _literal(data, uid)
 
     def _handle(self, uid: int, uidvalidity: int) -> bool:
         """True when the checkpoint may move past this message."""
@@ -142,13 +148,19 @@ class Poller:
         if resp.status_code != 200:
             log.warning("uid=%s post failed: HTTP %s; trying again next round", uid, resp.status_code)
             return False
-        data = resp.json()  # triaged, failed and duplicate are all saved by the app
-        log.info("uid=%s posted ticket_id=%s status=%s", uid, data["ticket_id"], data["status"])
+        try:
+            data = resp.json()  # triaged, failed and duplicate are all saved by the app
+            ticket_id, status = data["ticket_id"], data["status"]
+        except (ValueError, KeyError, TypeError) as exc:  # dedupe makes posting again safe
+            log.warning("uid=%s post failed: bad reply (%s); trying again next round", uid, type(exc).__name__)
+            return False
+        log.info("uid=%s posted ticket_id=%s status=%s", uid, ticket_id, status)
         return True
 
 
 def imap_connect(settings: PollerSettings) -> imaplib.IMAP4:
-    imap = imaplib.IMAP4_SSL(IMAP_HOST, timeout=settings.timeout_seconds)
+    # A verifying context: the certificate and hostname are checked before the password is sent.
+    imap = imaplib.IMAP4_SSL(IMAP_HOST, ssl_context=ssl.create_default_context(), timeout=settings.timeout_seconds)
     imap.login(settings.gmail_address, settings.gmail_app_password)
     return imap
 

@@ -241,7 +241,7 @@ def monday_webhook(payload: dict, background: BackgroundTasks, settings: Setting
 
 APPROVE_STATUS = {"sent": 200, "already_sent": 200, "sent_board_update_failed": 200, "board_update_failed": 200,
                   "unknown_item": 404, "wrong_board": 409, "not_approved": 409, "empty_draft": 409,
-                  "in_progress": 409, "monday_error": 502, "send_failed": 502}
+                  "in_progress": 409, "monday_error": 502, "send_failed": 502, "delivery_unknown": 502}
 
 
 @app.post("/items/{item_id}/approve", dependencies=auth)

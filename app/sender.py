@@ -3,6 +3,7 @@ Both write the outbox table row and outbox/<ticket_id>.txt."""
 import logging
 import smtplib
 import sqlite3
+import ssl
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from pathlib import Path
@@ -22,6 +23,10 @@ DELIVERY_UNKNOWN = "delivery unknown, check Gmail Sent before re-sending"
 
 class SendError(Exception):
     """The reply was not sent (or may not have been). The message never holds email text or secrets."""
+
+
+class DeliveryUnknown(SendError):
+    """The connection broke after the message was handed to Gmail: it may have been delivered."""
 
 
 class Sender(Protocol):
@@ -102,7 +107,9 @@ class SmtpSender:
         # Recorded before sending: the UNIQUE outbox row is what stops a second send.
         _record(self.db_path, self.outbox_dir, ticket_id, msg, body)
         try:
-            smtp = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=self.timeout_seconds)
+            # A verifying context: the certificate and hostname are checked before the password is sent.
+            smtp = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=self.timeout_seconds,
+                                    context=ssl.create_default_context())
         except OSError as exc:
             self._not_sent(ticket_id)
             raise SendError(type(exc).__name__) from exc
@@ -127,9 +134,10 @@ class SmtpSender:
             raise SendError(type(exc).__name__) from exc
         except (smtplib.SMTPException, OSError) as exc:
             # The connection broke while sending: Gmail may have delivered it. Keep the outbox row so
-            # it can never be sent again; a person checks the Sent folder.
+            # it can never be sent again, and mark it so approving again never shows it as Sent.
+            store.mark_delivery_unknown(self.db_path, ticket_id)
             log.warning("ticket_id=%s smtp %s: %s", ticket_id, DELIVERY_UNKNOWN, type(exc).__name__)
-            raise SendError(DELIVERY_UNKNOWN) from exc
+            raise DeliveryUnknown(DELIVERY_UNKNOWN) from exc
 
     def _not_sent(self, ticket_id: int) -> None:
         store.delete_outbox(self.db_path, ticket_id)

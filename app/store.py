@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS outbox (
     subject TEXT NOT NULL,
     in_reply_to TEXT NOT NULL,
     body TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    delivery_unknown_at TEXT
 )
 """
 # The Gmail poller's checkpoint (Part 7). The app itself never reads it.
@@ -72,6 +73,7 @@ LEASE_SECONDS = 120
 PENDING_ERROR = "triage did not complete"
 # Columns added after Part 2's first schema.
 ADDED_COLUMNS = ("claimed_at", "monday_item_id", "monday_synced_at", "alerted_at", "sent_at", "sent_synced_at")
+OUTBOX_ADDED_COLUMNS = ("delivery_unknown_at",)
 
 
 def _now() -> str:
@@ -96,10 +98,15 @@ def init_db(db_path: str) -> None:
         conn.execute(OUTBOX_SCHEMA)
         conn.execute(POLL_SCHEMA)
         # A database made by an earlier part lacks later columns; add them and keep the rows.
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(emails)")}
-        for name in ADDED_COLUMNS:
-            if name not in columns:
-                conn.execute(f"ALTER TABLE emails ADD COLUMN {name} TEXT")  # names come from ADDED_COLUMNS
+        _add_columns(conn, "emails", ADDED_COLUMNS)
+        _add_columns(conn, "outbox", OUTBOX_ADDED_COLUMNS)
+
+
+def _add_columns(conn: sqlite3.Connection, table: str, names: tuple[str, ...]) -> None:
+    columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for name in names:
+        if name not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT")  # names are constants in this file
 
 
 def claim(db_path: str, email: InboundEmail, model_profile: str) -> int | None:
@@ -202,6 +209,11 @@ def add_outbox(db_path: str, ticket_id: int, to_email: str, subject: str, in_rep
 def delete_outbox(db_path: str, ticket_id: int) -> None:
     with closing(_connect(db_path)) as conn, conn:
         conn.execute("DELETE FROM outbox WHERE ticket_id = ?", (ticket_id,))
+
+
+def mark_delivery_unknown(db_path: str, ticket_id: int) -> None:
+    with closing(_connect(db_path)) as conn, conn:
+        conn.execute("UPDATE outbox SET delivery_unknown_at = ? WHERE ticket_id = ?", (_now(), ticket_id))
 
 
 def get_outbox(db_path: str, ticket_id: int) -> dict | None:

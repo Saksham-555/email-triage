@@ -1,10 +1,12 @@
 """Part 5: the dry-run sender writes an outbox row and outbox/<ticket_id>.txt."""
 import logging
+import sqlite3
+import ssl
 
 import pytest
 
 from app import sender, store
-from app.sender import DryRunSender, SendError, SmtpSender
+from app.sender import DeliveryUnknown, DryRunSender, SendError, SmtpSender
 
 
 @pytest.fixture
@@ -142,12 +144,37 @@ def test_definitely_not_sent_leaves_nothing_and_can_send_again(db, tmp_path, fak
     assert len(fake_smtp.sent) == 1
 
 
+def test_smtp_checks_the_gmail_certificate_and_hostname(db, tmp_path, fake_smtp):
+    send(smtp_sender(db, tmp_path))
+    [context] = fake_smtp.contexts
+    assert isinstance(context, ssl.SSLContext)
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is True
+
+
+def test_old_outbox_table_gains_delivery_unknown_column_and_keeps_rows(tmp_path):
+    path = str(tmp_path / "old.db")
+    old_schema = store.OUTBOX_SCHEMA.replace(",\n    delivery_unknown_at TEXT", "")
+    assert "delivery_unknown_at" not in old_schema
+    conn = sqlite3.connect(path)
+    with conn:
+        conn.execute(old_schema)
+        conn.execute("INSERT INTO outbox (ticket_id, to_email, subject, in_reply_to, body, created_at)"
+                     " VALUES (3, 'a@x.com', 'Re: s', '<m@x>', 'b', '2026-11-27T00:00:00+00:00')")
+    conn.close()
+    store.init_db(path)
+    store.init_db(path)  # running again is harmless
+    assert store.get_outbox(path, 3)["body"] == "b"
+    assert store.get_outbox(path, 3)["delivery_unknown_at"] is None
+    store.mark_delivery_unknown(path, 3)
+    assert store.get_outbox(path, 3)["delivery_unknown_at"] is not None
+
+
 def test_connection_lost_while_sending_may_have_sent_so_never_sends_again(db, tmp_path, fake_smtp, caplog):
     s = smtp_sender(db, tmp_path)
     fake_smtp.fail = "disconnect"
-    with pytest.raises(SendError, match="^delivery unknown, check Gmail Sent before re-sending$"):
+    with pytest.raises(DeliveryUnknown, match="^delivery unknown, check Gmail Sent before re-sending$"):
         send(s)
-    assert store.get_outbox(db, 7) is not None
+    assert store.get_outbox(db, 7)["delivery_unknown_at"] is not None
     assert (tmp_path / "outbox" / "7.txt").exists()
     fake_smtp.fail = None
     with pytest.raises(SendError, match="IntegrityError"):

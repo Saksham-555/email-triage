@@ -82,6 +82,20 @@ def test_missing_message_id_gets_a_stable_id():
     assert parse_message(message, 10, 301).message_id != first.message_id
 
 
+@pytest.mark.parametrize("length, kept", [(998, True), (999, False)])
+def test_message_id_longer_than_998_gets_the_stable_id(length, kept):
+    message_id = "<" + "a" * (length - len("<@example.com>")) + "@example.com>"
+    assert len(message_id) == length
+    message = raw("From: client2@example.com", f"Message-ID: {message_id}", "Content-Type: text/plain")
+    expected = message_id if kept else "<uid-9-301@email-triage.local>"
+    assert parse_message(message, 9, 301).message_id == expected
+
+
+@pytest.mark.parametrize("from_line", ["From: a@[", 'From: "'])
+def test_headers_the_email_package_cannot_read_are_skipped(from_line):
+    assert skip_reason(headers(from_line), OWN, "*") == "unreadable"
+
+
 @pytest.mark.parametrize("date_line", [None, "Date: not a date"])
 def test_missing_or_bad_date_is_none(date_line):
     lines = ["From: client2@example.com", "Message-ID: <m7@example.com>", "Content-Type: text/plain"]

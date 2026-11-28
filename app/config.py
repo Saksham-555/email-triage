@@ -79,6 +79,8 @@ def _dry_run() -> bool:
     for name in ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "ET_SEND_ALLOWLIST"):
         if not os.environ.get(name, "").strip():
             raise ConfigError(f"ET_DRY_RUN=false needs {name} (add it to .env or the environment)")
+    if not _address_list(os.environ["ET_SEND_ALLOWLIST"]):
+        raise ConfigError("ET_SEND_ALLOWLIST must list at least one address when ET_DRY_RUN=false")
     return False
 
 
@@ -130,6 +132,20 @@ def _inbound_from(value: str) -> tuple[str, ...] | str:
     return addresses
 
 
+MIN_POLL_SECONDS = 5
+
+
+def _poll_seconds() -> float:
+    message = f"GMAIL_POLL_SECONDS must be a number of at least {MIN_POLL_SECONDS}"
+    try:
+        seconds = float(os.environ.get("GMAIL_POLL_SECONDS", "20"))
+    except ValueError:
+        raise ConfigError(message) from None
+    if not seconds >= MIN_POLL_SECONDS:  # written this way so nan is refused too
+        raise ConfigError(message)
+    return seconds
+
+
 def load_poller_settings() -> PollerSettings:
     """The Gmail poller needs no LLM or Monday keys: it only posts to the app."""
     load_dotenv(override=False)
@@ -137,7 +153,7 @@ def load_poller_settings() -> PollerSettings:
         gmail_address=_required("GMAIL_ADDRESS").lower(),
         gmail_app_password=_required("GMAIL_APP_PASSWORD"),
         inbound_from=_inbound_from(_required("GMAIL_INBOUND_FROM")),
-        poll_seconds=float(os.environ.get("GMAIL_POLL_SECONDS", "20")),
+        poll_seconds=_poll_seconds(),
         inbound_api_key=_required("ET_INBOUND_API_KEY"),
         db_path=os.environ.get("ET_DB_PATH", "triage.db"),
         timeout_seconds=float(os.environ.get("ET_TIMEOUT_SECONDS", "30")),

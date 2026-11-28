@@ -193,9 +193,11 @@ class FakeSMTP:
         self.logins: list[tuple] = []
         self.sent: list[tuple] = []  # (EmailMessage, mail_options)
         self.fail: str | None = None
+        self.contexts: list = []  # the ssl context passed with each connection
 
-    def factory(self, host, port, timeout=None):
+    def factory(self, host, port, timeout=None, context=None):
         self.connections.append((host, port, timeout))
+        self.contexts.append(context)
         if self.fail == "connect":
             raise OSError("network unreachable")
         return _FakeSMTPConnection(self)

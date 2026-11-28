@@ -1,6 +1,7 @@
 """Live smoke tests: real API calls. Run only with RUN_LIVE=1 and -m live."""
 import imaplib
 import os
+import ssl
 import uuid
 from pathlib import Path
 
@@ -88,7 +89,7 @@ def test_live_gmail_imap_opens_inbox_read_only_and_fetches_nothing():
     address, password = os.environ.get("GMAIL_ADDRESS"), os.environ.get("GMAIL_APP_PASSWORD")
     if not address or not password:
         pytest.skip("GMAIL_ADDRESS or GMAIL_APP_PASSWORD not set")
-    imap = imaplib.IMAP4_SSL("imap.gmail.com", timeout=30)
+    imap = imaplib.IMAP4_SSL("imap.gmail.com", ssl_context=ssl.create_default_context(), timeout=30)
     try:
         imap.login(address, password)
         assert imap.select("INBOX", readonly=True)[0] == "OK"

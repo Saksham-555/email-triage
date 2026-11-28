@@ -4,6 +4,8 @@ import imaplib
 import json
 import logging
 import re
+import sqlite3
+import ssl
 import subprocess
 import sys
 from email import policy
@@ -45,6 +47,7 @@ class FakeIMAP:
         self.readonly: bool | None = None
         self.untagged: dict[str, list] = {}
         self.fail_next: str | None = None  # a command name that raises abort once
+        self.reply_uid_shift = 0  # non-zero: FETCH replies name another message's UID
 
     def add(self, raw: bytes, seen: bool = False) -> int:
         uid = self.uidnext
@@ -107,7 +110,8 @@ class FakeIMAP:
             data = raw
         if not peek and not self.readonly:
             self.flags[uid].add("\\Seen")
-        return "OK", [(f"1 (UID {uid} BODY[{section}] {{{len(data)}}}".encode(), data), b")"]
+        reply_uid = uid + self.reply_uid_shift
+        return "OK", [(f"1 (UID {reply_uid} BODY[{section}] {{{len(data)}}}".encode(), data), b")"]
 
     def store(self, *args):
         self._record("STORE", args)
@@ -133,6 +137,7 @@ class FakeApp:
         self.posts: list[dict] = []
         self.headers: list[httpx.Headers] = []
         self.statuses: list[int] = []  # scripted status codes, 200 when empty
+        self.bad_replies: list[bytes] = []  # scripted 200 bodies that are not a full ticket reply
         self.down = False
         self.next_ticket = 1
 
@@ -142,6 +147,8 @@ class FakeApp:
         status = self.statuses.pop(0) if self.statuses else 200
         if status != 200:
             return httpx.Response(status, json={"detail": "error"})
+        if self.bad_replies:
+            return httpx.Response(200, content=self.bad_replies.pop(0))
         body = json.loads(request.content)
         self.posts.append(body)
         self.headers.append(request.headers)
@@ -304,6 +311,95 @@ def test_failed_post_keeps_the_checkpoint_and_stops_the_round(db, imap, app_http
     fake.down = False
     poller.poll_once()
     assert [p["message_id"] for p in fake.posts] == ["<1@example.com>", "<2@example.com>"]
+
+
+@pytest.mark.parametrize("reply", [b"<html>Internal error</html>", b"[]", b'{"status": "triaged"}',
+                                   b'{"ticket_id": 5}'])
+def test_bad_200_reply_counts_as_a_failed_post(db, imap, app_http, reply, caplog):
+    fake, _ = app_http
+    poller = make_poller(db, imap, app_http)
+    poller.poll_once()
+    start = checkpoint(db)
+    uid = imap.add(message(CLIENT, message_id="<1@example.com>"))
+    fake.bad_replies = [reply]
+    with caplog.at_level(logging.WARNING):
+        poller.poll_once()
+    assert checkpoint(db) == start
+    assert f"uid={uid} post failed: bad reply (" in caplog.text
+    poller.poll_once()  # the next round posts it again; the app's dedupe makes that safe
+    assert [p["message_id"] for p in fake.posts] == ["<1@example.com>"]
+    assert checkpoint(db) == uid
+
+
+def test_database_error_ends_the_round_and_the_poller_keeps_running(db, app_http, monkeypatch, caplog):
+    servers = [FakeIMAP(), FakeIMAP()]
+    connections = iter(servers)
+    poller = Poller(lambda: next(connections), app_http[1], settings(db))
+    original = store.get_poll_state
+    calls = []
+
+    def locked(db_path, mailbox):
+        calls.append(mailbox)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError(f"database is locked: {db_path}")
+        return original(db_path, mailbox)
+
+    monkeypatch.setattr(store, "get_poll_state", locked)
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            raise KeyboardInterrupt
+
+    with caplog.at_level(logging.WARNING), pytest.raises(KeyboardInterrupt):
+        poller.run(sleep)
+    assert "poll round failed: OperationalError; reconnecting next round" in caplog.text
+    assert "locked" not in caplog.text and db not in caplog.text
+    assert servers[0].names() == {"EXAMINE", "LOGOUT"}
+    assert "EXAMINE" in servers[1].names()
+    assert store.get_poll_state(db, MAILBOX) is not None  # the second round set the checkpoint
+
+
+def test_fetch_reply_for_another_uid_stops_the_round(db, imap, app_http):
+    poller = make_poller(db, imap, app_http)
+    poller.poll_once()
+    start = checkpoint(db)
+    imap.add(message(CLIENT, message_id="<1@example.com>"))
+    imap.reply_uid_shift = 1
+    with pytest.raises(gmail_poll.PollError, match="fetch reply for another message"):
+        poller.poll_once()
+    assert checkpoint(db) == start
+    assert app_http[0].posts == [] and imap.full_fetches() == []
+
+
+def test_unreadable_headers_are_skipped_without_reading_further(db, imap, app_http, caplog):
+    poller = make_poller(db, imap, app_http, inbound_from="*")
+    poller.poll_once()
+    uid = imap.add(message("a@[", body="Private body"))  # the email package raises on this From
+    with caplog.at_level(logging.INFO):
+        poller.poll_once()
+    assert f"uid={uid} skipped reason=unreadable" in caplog.text
+    assert imap.full_fetches() == [] and app_http[0].posts == []
+    assert checkpoint(db) == uid
+
+
+def test_imap_connection_checks_the_gmail_certificate_and_hostname(monkeypatch, db):
+    calls = []
+
+    class Recorder:
+        def __init__(self, host, port=993, *, ssl_context=None, timeout=None):
+            calls.append((host, ssl_context, timeout))
+
+        def login(self, user, password):
+            calls.append(("login", user))
+
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", Recorder)
+    gmail_poll.imap_connect(settings(db))
+    [(host, context, timeout), login] = calls
+    assert (host, timeout, login) == ("imap.gmail.com", 5, ("login", OWN))
+    assert isinstance(context, ssl.SSLContext)
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is True
 
 
 def test_duplicate_response_moves_the_checkpoint(db, imap, app_http):

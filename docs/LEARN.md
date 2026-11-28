@@ -252,3 +252,12 @@ The live check went exactly as designed. On first start the poller set its check
 A small Windows detail: PowerShell 5.1 shows the outbox file's curly apostrophes as "â€™" because it assumes the wrong encoding. The file and the email are correct; read the file with Get-Content -Encoding UTF8.
 
 What to say: "The poller reads a shared mailbox from a saved checkpoint, read-only, so it never misses mail across restarts and never changes what the team sees. Replies go out only after approval, only to allowed addresses, and exactly once, with an uncertain delivery left for a human to check. In the live test the reply landed in the same Gmail thread as the customer's email."
+
+## Part 7 review: the reviewer catches what tests could not (28 Nov, night)
+The Opus reviewer read the Gmail code and found one serious problem. Python's mail classes (SMTP_SSL and IMAP4_SSL) do not check Gmail's certificate unless you hand them a "verifying context". Without it, someone on public Wi-Fi could pretend to be Gmail and collect the app password. All 441 tests were green, because a test with a fake mail server cannot notice a missing ID check. That is why a second pair of eyes matters.
+
+It also found that if the internet dropped at the exact moment we handed a reply to Gmail, the code said "not sent", when the honest answer is "we don't know". Now that case has its own state, "Delivery unknown: check Gmail Sent". It is never sent again and never shown as Sent, and a Slack alert asks a person to look. The poller also no longer dies on one bad reply or a busy database; it logs and tries again next round.
+
+We did not fix everything. A forged From address can only create a ticket, never trigger a send, so DMARC checking is a named next step (D31). Claude Code then broke each new guard on purpose, one at a time, to prove a test fails without it. 468 tests pass.
+
+What to say: "My reviewer agent found that Python's SSL mail classes don't verify certificates by default, which tests with fakes can't catch, so I added a verifying context. It also found a connection drop mid-send was treated as 'not sent'; now it's an honest 'delivery unknown' state that is never re-sent. I left DMARC checking as a named next step, because a forged sender can only create a ticket, not trigger a send."

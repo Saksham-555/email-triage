@@ -8,12 +8,14 @@ from app import store
 from app.alerts import alert_approval_failed
 from app.monday import (BoardConfig, FreshItem, MondayClient, MondayError, is_approved, send_failed_values,
                         sent_values)
-from app.sender import SendError, Sender
+from app.sender import DeliveryUnknown, SendError, Sender
 
 log = logging.getLogger("email_triage")
 
-# Results of a background approval that a person must act on (SPEC Part 5).
-ALERT_RESULTS = ("monday_error", "send_failed", "board_update_failed", "sent_board_update_failed")
+# Results of a background approval that a person must act on (SPEC Part 5 and Part 7).
+ALERT_RESULTS = ("monday_error", "send_failed", "board_update_failed", "sent_board_update_failed",
+                 "delivery_unknown")
+DELIVERY_UNKNOWN_TEXT = "Delivery unknown: check Gmail Sent"
 
 
 def _write(monday: MondayClient, board: BoardConfig, item_id: str, values: dict,
@@ -71,8 +73,13 @@ def _send_fresh(db_path: str, monday: MondayClient, board: BoardConfig, sender: 
         return "not_approved"
 
     if record["sent_at"]:
-        if store.get_outbox(db_path, ticket_id) is None:
+        outbox = store.get_outbox(db_path, ticket_id)
+        if outbox is None:
             return "in_progress"  # claimed, and the send has not finished
+        if outbox["delivery_unknown_at"]:
+            # It may have been delivered: never send again, never show it as Sent. A person checks Gmail.
+            _write(monday, board, item_id, send_failed_values(board, DELIVERY_UNKNOWN_TEXT))
+            return "delivery_unknown"
         # Never send again, but do not leave a sent ticket showing Approved. No Idempotency-Key:
         # reusing sent:<item_id> would replay the first response and change nothing.
         if _mark_sent(db_path, monday, board, ticket_id, item_id, None):
@@ -88,6 +95,10 @@ def _send_fresh(db_path: str, monday: MondayClient, board: BoardConfig, sender: 
     try:
         # The reply goes to the stored sender, not the board's Requester column, which anyone can edit.
         sender.send(ticket_id, record["from_email"], record["subject"], record["message_id"], draft)
+    except DeliveryUnknown:
+        # The send claim is kept: the reply may have reached the client.
+        _write(monday, board, item_id, send_failed_values(board, DELIVERY_UNKNOWN_TEXT))
+        return "delivery_unknown"
     except SendError as exc:
         store.release_send(db_path, ticket_id)  # nothing was sent, so it can be approved again
         _write(monday, board, item_id, send_failed_values(board, f"Send failed: {exc}"))

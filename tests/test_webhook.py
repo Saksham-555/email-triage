@@ -418,6 +418,47 @@ def test_smtp_recipient_not_on_allowlist_is_send_failed(client, ticket, fake_mon
     assert write["values"]["col_error"] == "Send failed: recipient not on allowlist"
 
 
+def assert_delivery_unknown_on_board(fake_monday):
+    [write] = board_writes(fake_monday)
+    assert write["values"]["col_status"] == {"index": SEND_FAILED}
+    assert write["values"]["col_error"] == "Delivery unknown: check Gmail Sent"
+
+
+def test_smtp_delivery_unknown_keeps_the_claim_and_never_sends_again(client, ticket, fake_monday, fake_smtp,
+                                                                       smtp_integ):
+    fake_smtp.fail = "disconnect"  # the connection breaks after the message was handed over
+    resp = client.post("/items/501/approve")
+    assert (resp.status_code, resp.json()["detail"]) == (502, "delivery_unknown")
+    assert_delivery_unknown_on_board(fake_monday)
+    record = client.get(f"/emails/{ticket}").json()
+    assert record["sent_at"] is not None and record["sent_synced_at"] is None
+    assert store.get_outbox(db(), ticket)["delivery_unknown_at"] is not None
+    assert len(fake_smtp.connections) == 1
+
+    # Approving again (by hand and from the board) never sends and never marks the ticket Sent.
+    fake_smtp.fail = None
+    for again in (lambda: client.post("/items/501/approve"), lambda: hook(client, event(trigger="t-2"))):
+        fake_monday.requests.clear()
+        resp = again()
+        assert_delivery_unknown_on_board(fake_monday)
+    assert len(fake_smtp.connections) == 1 and fake_smtp.sent == []
+    assert client.get(f"/emails/{ticket}").json()["sent_synced_at"] is None
+    resp = client.post("/items/501/approve")
+    assert (resp.status_code, resp.json()["detail"]) == (502, "delivery_unknown")
+
+
+def test_smtp_delivery_unknown_from_the_board_logs_error_and_alerts(client, ticket, fake_monday, fake_smtp,
+                                                                    smtp_integ, caplog):
+    fake_smtp.fail = "disconnect"
+    with caplog.at_level(logging.INFO):
+        hook(client, event())
+    [error] = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert "result=delivery_unknown" in error.getMessage()
+    assert (f"APPROVAL FAILED ticket_id={ticket} result=delivery_unknown "
+            "monday=https://acme.monday.com/boards/111/pulses/501") in caplog.text
+    assert fake_monday.fresh_draft not in caplog.text
+
+
 def test_dry_run_is_the_default_sender(fake_smtp):
     with TestClient(main.app):
         assert type(main.app.state.integrations.sender) is DryRunSender

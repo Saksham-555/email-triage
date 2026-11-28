@@ -158,6 +158,14 @@ Goal: a real inbox and real replies for the demo, without changing the safe defa
 - Safety: ET_SEND_ALLOWLIST (comma-separated addresses). When ET_DRY_RUN=false the allowlist is required and a recipient not on it gives Send failed with "recipient not on allowlist", so a demo can never email a real client by mistake.
 - Config: the poller requires GMAIL_ADDRESS, GMAIL_APP_PASSWORD and GMAIL_INBOUND_FROM. ET_DRY_RUN=false is now allowed only with GMAIL_ADDRESS, GMAIL_APP_PASSWORD and ET_SEND_ALLOWLIST set; otherwise startup fails with a clear message. The app password is hidden from repr and never logged.
 - Tests: no network. Fake IMAP and SMTP objects; tests that prove the checkpoint (first start skips existing mail, restart continues, no flags are ever set, other senders and automated mail are never posted); parser tests on real-shaped raw emails (plain, multipart, HTML-only, non-English subject, missing Message-ID).
+- Hardening [Part 7 review]:
+  - TLS: SMTP_SSL and IMAP4_SSL use ssl.create_default_context(), so the certificate and hostname are checked before the app password is sent.
+  - Delivery unknown: if the connection breaks after the message was handed to Gmail, the outbox row and sent_at are both kept. The board shows "Delivery unknown: check Gmail Sent" and a Slack alert fires. Approving again never sends and never marks the ticket Sent; it keeps showing the same message. A person checks Gmail Sent and finishes by hand.
+  - The poller never dies on one bad round: a non-JSON or incomplete 200 from the app is treated like a failed post (try again next round; dedupe makes it safe), and a SQLite error (for example a locked database) ends the round with a WARNING naming only the error type.
+  - A FETCH reply is used only if its UID matches the UID asked for; otherwise the round stops (PollError).
+  - A Message-ID longer than 998 characters is replaced by the stand-in <uid-UIDVALIDITY-UID@email-triage.local>, like a missing one.
+  - Config: GMAIL_POLL_SECONDS must be a number of at least 5, otherwise ConfigError. With ET_DRY_RUN=false, ET_SEND_ALLOWLIST must contain at least one address after parsing (" , " is an error).
+- Known limits (documented, not built): the sender filter trusts the From header; Gmail's spam filtering, replies going only to the stored address, human approval and the send allowlist limit the damage, and checking DMARC in Gmail's own Authentication-Results header is the next step. Parse-failure counts live in memory, so a restart allows one more attempt before a bad message is skipped.
 - Out of scope: Gmail API, OAuth, push notifications (the production path, listed in README as next step).
 
 ## Tests (pytest, no network)

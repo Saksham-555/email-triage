@@ -119,6 +119,16 @@ def test_dry_run_false_with_everything_set_loads_and_hides_password(monkeypatch)
     assert "abcd efgh" not in repr(settings)
 
 
+@pytest.mark.parametrize("value", [" , ", ",", " ,, "])
+def test_dry_run_false_refuses_an_allowlist_with_no_address(monkeypatch, value):
+    monkeypatch.setenv("ET_DRY_RUN", "false")
+    for name, setting in GMAIL_SEND_ENV.items():
+        monkeypatch.setenv(name, setting)
+    monkeypatch.setenv("ET_SEND_ALLOWLIST", value)
+    with pytest.raises(ConfigError, match="^ET_SEND_ALLOWLIST must list at least one address when ET_DRY_RUN=false$"):
+        load_settings()
+
+
 def test_dry_run_true_is_the_default_and_needs_no_gmail_settings():
     settings = load_settings()
     assert settings.dry_run is True
@@ -156,6 +166,18 @@ def test_poller_settings_require_each_value(monkeypatch, poller_env, missing):
 def test_poller_accepts_star_alone(monkeypatch, poller_env):
     monkeypatch.setenv("GMAIL_INBOUND_FROM", "*")
     assert config.load_poller_settings().inbound_from == "*"
+
+
+@pytest.mark.parametrize("value", ["20s", "abc", "", "0", "-1", "4.9", "nan"])
+def test_poll_seconds_must_be_a_number_of_at_least_5(monkeypatch, poller_env, value):
+    monkeypatch.setenv("GMAIL_POLL_SECONDS", value)
+    with pytest.raises(ConfigError, match="^GMAIL_POLL_SECONDS must be a number of at least 5$"):
+        config.load_poller_settings()
+
+
+def test_poll_seconds_of_5_is_accepted(monkeypatch, poller_env):
+    monkeypatch.setenv("GMAIL_POLL_SECONDS", " 5 ")
+    assert config.load_poller_settings().poll_seconds == 5
 
 
 @pytest.mark.parametrize("value", ["*, client@example.com", "client@example.com, *", "not-an-address", " , "])
