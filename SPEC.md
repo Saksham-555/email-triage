@@ -146,11 +146,22 @@ Processing lease: a new email is inserted as `processing` with `claimed_at` = no
 - Reports: per-email expected vs got; category accuracy with a 95% Wilson interval; per-class precision and recall with counts; confusion matrix; urgency exact match and urgent recall; escalate agreement; sub_reason accuracy on lead_quality labels; first-try valid JSON, valid after retry, failed after retry and transport errors; injection_suspected on e27 and e28; flag counts; p50/p95 latency; average and total cost. Writes evals/results/<profile>-<timestamp>.json and .md.
 - Groq's free tier allows 8000 tokens per minute (about 1500 per call), so run groq with --delay 25.
 
+## Real Gmail [Part 7]
+Goal: a real inbox and real replies for the demo, without changing the safe default. With ET_DRY_RUN=true and no poller running, the system behaves exactly as before.
+
+- Inbound: scripts/gmail_poll.py is a separate process, not part of the app. Every GMAIL_POLL_SECONDS (default 20) it reads UNSEEN messages in INBOX over IMAP (imap.gmail.com, SSL, stdlib imaplib, login with GMAIL_ADDRESS and GMAIL_APP_PASSWORD), turns each into the same InboundEmail (Message-ID, From name and address, Subject, plain-text body cut to 10000 characters, Date, thread id unused) and POSTs it to /emails/inbound with X-API-Key. Only after a 200 response is the message marked Seen; on any failure it stays unseen and is tried again next round. Messages from GMAIL_ADDRESS itself are skipped. If the poller crashes, the app is unaffected; the app already ignores duplicates by Message-ID.
+- Body extraction: prefer text/plain; if only text/html exists, strip tags to text; decode headers (RFC 2047) and charsets; never crash on one bad message (log its id and skip it, leaving it unseen once, then marking it Seen after a second failure so it cannot block the loop).
+- Outbound: SmtpSender (smtplib SMTP_SSL, smtp.gmail.com:465, app password) with the same interface as DryRunSender. Same message: From GMAIL_ADDRESS, To the stored sender, Subject "Re: ...", In-Reply-To and References set to the original Message-ID, readable UTF-8 body. It keeps the at-most-once guards: the outbox row is written before sending and its UNIQUE ticket_id still blocks a second send; the .txt copy is still written for the audit trail.
+- Safety: ET_SEND_ALLOWLIST (comma-separated addresses). When ET_DRY_RUN=false the allowlist is required and a recipient not on it gives Send failed with "recipient not on allowlist", so a demo can never email a real client by mistake.
+- Config: ET_DRY_RUN=false is now allowed only with GMAIL_ADDRESS, GMAIL_APP_PASSWORD and ET_SEND_ALLOWLIST set; otherwise startup fails with a clear message. The app password is hidden from repr and never logged.
+- Tests: no network. Fake IMAP and SMTP objects; parser tests on real-shaped raw emails (plain, multipart, HTML-only, non-English subject, missing Message-ID).
+- Out of scope: Gmail API, OAuth, push notifications (the production path, listed in README as next step).
+
 ## Tests (pytest, no network)
 Mock the LLM clients and Monday (httpx MockTransport). One live smoke test per integration, marked and skipped unless RUN_LIVE=1.
 
 ## Out of scope
-Real email inbox ingestion, Gmail sending, a UI, multi-user auth, a job queue, deployment. These are "what I'd change next" in the README.
+Gmail API with OAuth and push (Part 7 uses IMAP/SMTP for the demo), a UI, multi-user auth, a job queue, deployment. These are "what I'd change next" in the README.
 
 ## Build parts and success criteria
 Part 2, core triage:
