@@ -125,3 +125,12 @@ Each entry: what we chose, what else we considered, why, and the trade-off. Newe
 ## D26. A human approval overrides the opt-out flag (28 Nov)
 - Found by: Opus review finding 6.
 - Why: the flag exists to make sure a human looks first, not to block every reply. A client who relays a lead's STOP should get a confirmation. The person on the board makes that call, and the approval is logged with their user ID.
+
+## D27. Groq gpt-oss-20b as the default triage model (28 Nov, from the evals)
+- Measured on 30 labelled emails, full pipeline: both Groq gpt-oss-20b and Kimi k3.1-pro scored 29/30 on category (95% CI about 83% to 99%), caught 6/6 urgent emails and produced valid JSON 30/30 on the first try. Groq: about 1 s and $0.00023 per email. Kimi: about 8 s and $0.0033.
+- Why: accuracy first, then latency and cost. Accuracy was tied within the noise of a 30-email set, so the faster, cheaper model wins.
+- Trade-off: 30 emails cannot show small differences. A bigger eval set, built from real (anonymised) emails, would be the next step, and Claude Haiku and Grok should be run on the same set once paid keys exist.
+
+## D28. Groq free tier: pace by tokens, not requests (28 Nov)
+- Found in the first eval run: 15 of 30 calls got HTTP 429. The binding limit was 8,000 tokens per minute (about 5 emails), not 30 requests per minute.
+- Chosen: a --delay option (25 s for Groq's free tier). Production would use a paid tier or a token-aware rate limiter.

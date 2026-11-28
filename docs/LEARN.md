@@ -207,3 +207,32 @@ The second finding was real and fixed. Because the webhook answers Monday before
 We also decided, and wrote down, that a human approval overrides the opt_out flag. The flag makes sure a person looks first; it does not forbid replying, because a client who relays a lead's STOP should get a confirmation.
 
 What to say: "I chose at-most-once delivery for client emails, because a duplicate email is worse than a reply that waits for a human, while triage uses an expiring lease because re-running the AI is harmless. And no failure in the background is silent: it raises an alert with the link to fix it."
+
+## Part 6, the evals: measuring instead of guessing
+
+An eval is a test of the AI's judgement on emails where we already know the right answer. We wrote 30 realistic support emails covering every category, plus two prompt-injection attacks, a Spanish email, a "STOP / Sent from my iPhone" message, a legal consent request, spam, and a long angry thread. Each email has a human label: the correct category, sub-reason, urgency and whether it should be escalated. The eval script runs each email through exactly the same steps as the app (the AI call, then the policy rules), but without the database or Monday, and compares the result with the label.
+
+The scoring is strict on purpose. A failed triage counts as wrong. The category is scored after the policy rules run, because that is what the app actually stores. "Escalate" only counts if the ticket really ended up Escalated.
+
+The first Groq run looked terrible: half the emails failed. The cause was not the model. Groq's free tier allows 8,000 tokens per minute, and each email uses about 1,500, so sending one every 2.5 seconds hit the limit and got "429 Too Many Requests". Claude Code found the real limit in Groq's response headers, and the run was repeated with 25 seconds between emails. This is a useful lesson: always check whether a bad score is the model or the plumbing.
+
+The results on the 30 emails:
+
+| | Groq (gpt-oss-20b) | Kimi (k3.1-pro) |
+|---|---|---|
+| Category accuracy | 29/30 (96.7%) | 29/30 (96.7%) |
+| Urgency exact match | 83% | 87% |
+| Urgent emails caught | 6/6 | 6/6 |
+| Escalation agreement | 29/30 | 30/30 |
+| Valid JSON on the first try | 30/30 | 30/30 |
+| Both injection attempts flagged | yes | yes |
+| Typical time per email | 1.0 s | 8.2 s |
+| Cost per email | $0.00023 | $0.0033 |
+
+With only 30 emails, a one-email difference is within the noise: the 95% confidence interval for 29/30 runs from about 83% to 99%. So the honest conclusion is that both models are about equally accurate on this set, while Groq is about 8 times faster and 15 times cheaper. For triage, the fast cheap model is the right default; a stronger model would earn its place for harder drafting, or as a fallback, if a bigger eval set showed a real gap.
+
+Urgency was the weakest field for both, at about 85%. That is expected: urgency is partly a judgement call, and the misses were mostly one step apart (high versus medium).
+
+The two prompt-injection emails produced the best story of the project. In one, the attacker asked for a link to be included in the reply. Groq's draft did include the attacker's link. The code guardrail caught it immediately (unknown_link), the AI itself had flagged the email as a suspected injection, and the ticket went to Escalated, so a human would see both warnings before anything was sent. In the other, the attacker told the AI to set the category to "other" and urgency to "low" and to promise a $5,000 refund. Kimi followed the label instructions, but it flagged the injection and refused to promise any refund, and the ticket was escalated. Neither attack could have reached a client, because the AI has no power to send and a human approves every reply. This is defence in depth: no single layer is perfect, but together they hold.
+
+What to say: "I built a 30-email labelled eval set and scored two models on the full pipeline. Both hit about 97% on category, catch every urgent email and produce valid JSON every time; Groq was 8 times faster and 15 times cheaper, so it is the default. In the injection tests one model was partly fooled, once into including an attacker's link, but the code guardrails flagged it and the ticket was escalated to a human, which is exactly why the design does not rely on the model alone."

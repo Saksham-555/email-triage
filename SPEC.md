@@ -29,7 +29,7 @@ Python 3.12, fastapi, uvicorn, pydantic v2, anthropic (SDK), openai (SDK), httpx
 app/      main.py config.py schema.py prompts.py llm.py triage.py policy.py store.py
           monday.py [Part 4] alerts.py [Part 4] sender.py [Part 5]
 scripts/  seed.py (posts sample emails) setup_board.py [Part 4]
-evals/    emails.jsonl run_evals.py [Part 6]
+evals/    LABELS.md labels.py metrics.py run_evals.py [Part 6]
 tests/
 ```
 Run: `.venv\Scripts\python -m uvicorn app.main:app --port 8000`. Test: `.venv\Scripts\python -m pytest`.
@@ -141,8 +141,10 @@ Processing lease: a new email is inserted as `processing` with `claimed_at` = no
 - Only a ticket whose item is linked in SQLite (monday_item_id) can be sent, and only if the fresh draft is non-empty. A failed triage with a draft a human typed may be approved.
 
 ## Evals [Part 6]
-- evals/emails.jsonl: about 30 emails labelled by the owner: expected category, urgency, escalate (bool). Includes injection attempts, an opt-out, spam, non-English, very long, empty-subject cases.
-- evals/run_evals.py --profile <name>: real API calls, not pytest. Prints per-email expected vs got, category accuracy, per-class precision and recall with counts, confusion matrix, urgent recall, first-try schema-valid rate, p50/p95 latency, average cost per email. Writes evals/results/<profile>-<timestamp>.json.
+- evals/LABELS.md is the single source of truth: 30 emails labelled by the owner (category, sub_reason, urgency, escalate yes/no). Includes injection attempts, opt-outs, spam, non-English, a long thread and an empty-subject case. evals/labels.py parses it (tested).
+- evals/run_evals.py --profile <name> [--runs N] [--delay seconds, default 2.5]: real API calls, not pytest. Runs run_triage then apply_policy as the app does, with no database and no Monday calls. Escalate "yes" means review_status Escalated. A failed triage counts as wrong on every metric (category FAILED).
+- Reports: per-email expected vs got; category accuracy with a 95% Wilson interval; per-class precision and recall with counts; confusion matrix; urgency exact match and urgent recall; escalate agreement; sub_reason accuracy on lead_quality labels; first-try valid JSON, valid after retry, failed after retry and transport errors; injection_suspected on e27 and e28; flag counts; p50/p95 latency; average and total cost. Writes evals/results/<profile>-<timestamp>.json and .md.
+- Groq's free tier allows 8000 tokens per minute (about 1500 per call), so run groq with --delay 25.
 
 ## Tests (pytest, no network)
 Mock the LLM clients and Monday (httpx MockTransport). One live smoke test per integration, marked and skipped unless RUN_LIVE=1.
