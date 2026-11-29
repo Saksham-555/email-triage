@@ -271,8 +271,9 @@ def test_failed_background_approval_posts_to_slack(client, ticket, fake_monday, 
     fake_monday.failing = "change_multiple_column_values"
     hook(client, event())
     [post] = fake_slack.posts
-    assert post["json"] == {"text": f"APPROVAL FAILED ticket_id={ticket} result=sent_board_update_failed "
-                                    "monday=https://acme.monday.com/boards/111/pulses/501"}
+    assert post["json"]["text"] == (f"APPROVAL FAILED ticket_id={ticket} result=sent_board_update_failed "
+                                    "monday=https://acme.monday.com/boards/111/pulses/501")
+    assert post["json"]["blocks"][0]["text"]["text"] == f"Approval failed: ticket #{ticket}"
 
 
 @pytest.mark.parametrize("setup", [lambda m: None, lambda m: setattr(m, "fresh_status_index", 0)])

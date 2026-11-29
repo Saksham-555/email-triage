@@ -25,6 +25,7 @@ AI triage for support emails at a lead-generation agency: an LLM returns strict 
 - .env is gitignored and has never been committed. Do not report it as exposed without running `git ls-files .env`.
 - Never use ANTHROPIC_* names for app config; they clash with Claude Code's own variables.
 - Pasting several lines into PowerShell 5.1 can run them out of order. Give commands one per line.
+- The owner runs the real server on port 8000 and the Gmail poller alongside it. For your own checks, start a server on port 8001 and stop only that one. Never stop or restart a process you did not start.
 
 ## Coding standards
 - Keep it simple. Smallest change that meets SPEC.md. No extra features.

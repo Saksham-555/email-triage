@@ -9,3 +9,7 @@ outbox/
 evals/results/
 .claude/settings.local.json
 board_config.json
+
+# Personal study notes, kept out of the public repo
+docs/LEARN.md
+docs/SPEC_EXPLAINED.md

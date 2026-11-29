@@ -124,5 +124,5 @@ def approve_in_background(db_path: str, monday: MondayClient, board: BoardConfig
     if approval.result in ALERT_RESULTS:
         log.error("approval failed ticket_id=%s item_id=%s result=%s; retry with POST /items/%s/approve",
                   approval.ticket_id, item_id, approval.result, item_id)
-        alert_approval_failed(slack_webhook_url, alert_http, approval.ticket_id, approval.item_url or item_id,
+        alert_approval_failed(slack_webhook_url, alert_http, approval.ticket_id, item_id, approval.item_url,
                               approval.result)
