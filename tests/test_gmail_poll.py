@@ -374,9 +374,11 @@ def test_fetch_reply_for_another_uid_stops_the_round(db, imap, app_http):
 
 
 def test_unreadable_headers_are_skipped_without_reading_further(db, imap, app_http, caplog):
-    poller = make_poller(db, imap, app_http, inbound_from="*")
+    # 3.12 raises on this From ("unreadable"). 3.13 parses it to "a@[]", which inbound_from="*" would
+    # accept, so an allow list is used and 3.13 skips it as "sender".
+    poller = make_poller(db, imap, app_http, inbound_from=(CLIENT,))
     poller.poll_once()
-    uid = imap.add(message("a@[", body="Private body"))  # 3.12 raises on this From; 3.13 yields no address
+    uid = imap.add(message("a@[", body="Private body"))
     with caplog.at_level(logging.INFO):
         poller.poll_once()
     assert re.search(rf"uid={uid} skipped reason=(unreadable|sender)\b", caplog.text)
