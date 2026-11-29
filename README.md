@@ -6,10 +6,10 @@ I built it for a lead-generation company that sells leads and appointments to in
 
 ## What it does
 
-1. **Reads email.** A separate poller watches a Gmail inbox over IMAP, read-only, from a saved checkpoint (last UID plus UIDVALIDITY). It never marks mail as read and only processes senders on an allow list.
+1. **Reads email.** A separate poller watches the support inbox over IMAP, read-only, from a saved checkpoint (last UID plus UIDVALIDITY). It never marks mail as read and only processes senders on an allow list. The demo uses a Gmail account; a company address like `support@yourcompany.com` works the same way, because it is hosted by Google Workspace or Microsoft 365 behind the scenes (see "What I'd change next").
 2. **Triages with one LLM call.** The model returns JSON validated by a strict pydantic schema: category, sub-reason, urgency, sentiment, confidence, a short summary, a suspected-injection flag and a draft reply. If the JSON is invalid, it retries once with the validation error fed back. A second failure is saved as failed, never dropped.
 3. **Applies policy in code.** Opt-out phrases, cancellation and compliance topics, low confidence and suspected prompt injection all escalate to a human. Drafts are checked for promise language, ROI claims and unknown links.
-4. **Writes to Monday.com.** Each email becomes an item with status, urgency, sentiment, category, requester, summary and draft. Urgent tickets raise an alert (Slack when `SLACK_WEBHOOK_URL` is set, otherwise a warning in the log).
+4. **Writes to Monday.com.** Each email becomes an item with status, urgency, sentiment, category, requester, summary and draft. Urgent tickets and opt-out requests post a Slack card (ticket number, category, reason and an "Open in Monday" button). The card carries no customer text, only a link. Without `SLACK_WEBHOOK_URL` it falls back to a warning in the log.
 5. **Sends only after approval.** Setting the item's Status to Approved fires a Monday webhook. The service re-reads the item from the Monday API instead of trusting the webhook payload, then sends the (possibly edited) draft at most once, threaded into the original Gmail conversation, and only to allow-listed addresses in this demo.
 
 ```mermaid
@@ -19,7 +19,7 @@ flowchart LR
     A -->|one call, strict JSON| L[LLM: Groq or Kimi]
     A --> D[(SQLite: system of record)]
     A -->|GraphQL| M[Monday.com board]
-    A -.->|urgent| S[Slack or log]
+    A -.->|urgent| S[Slack alert]
     M -->|Status = Approved webhook| A
     A -->|SMTP, at most once| R[Reply in same Gmail thread]
 ```
@@ -80,11 +80,11 @@ Endpoints: `GET /health`, `POST /emails/inbound`, `GET /emails/{id}`, `GET /fail
 
 ## How it was built
 
-I built it in seven parts with Claude Code: core triage, policy rules, Monday sync, approval and sending, evals, and real Gmail. Each part started from the spec and a plan, was verified live, and then got an independent review by a stronger model (`review.ps1` and `.claude/agents/code-reviewer.md`). I checked every finding before fixing it. The reviews caught real bugs that tests with fakes could not, such as Python's SSL mail classes not verifying certificates by default. Each fix came with a test, and the 468 tests all run without network.
+I built it in seven parts with Claude Code: core triage, policy rules, Monday sync, approval and sending, evals, and real Gmail. Each part started from the spec and a plan, was verified live, and then got an independent review by a stronger model (`review.ps1` and `.claude/agents/code-reviewer.md`). I checked every finding before fixing it. The reviews caught real bugs that tests with fakes could not, such as Python's SSL mail classes not verifying certificates by default. Each fix came with a test, and the full test suite (over 450 tests) runs without network.
 
 ## What I'd change next
 
 - **Thread follow-ups.** Today a customer's reply becomes a new ticket. Next I'd use `In-Reply-To` / `References` to add it as an update on the original Monday item and strip the quoted history before triage.
 - **Routing.** Add an Owner column with one rule per category (lead quality to the account manager, billing to finance, consent to compliance), plus SLA timers.
-- **Production email.** Use the Gmail API with OAuth and push notifications instead of IMAP polling, and check DMARC on inbound senders.
+- **Production email on the company domain.** A real support address such as `support@yourcompany.com` lives on Google Workspace or Microsoft 365 (the domain's MX records show which). For Google Workspace I'd use the Gmail API with push notifications; for Microsoft 365, Microsoft Graph with change notifications. Both use OAuth on a shared support mailbox instead of an app password, and Microsoft has already switched off password login for IMAP. Only the inbound and sending adapters change; triage, Monday and approval stay the same. I'd also check DMARC on inbound senders.
 - **Scale.** Move to a queue and workers with Postgres, add a bigger eval set from real (anonymised) tickets, and run evals in CI on every prompt change.
