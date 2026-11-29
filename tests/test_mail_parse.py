@@ -93,7 +93,8 @@ def test_message_id_longer_than_998_gets_the_stable_id(length, kept):
 
 @pytest.mark.parametrize("from_line", ["From: a@[", 'From: "'])
 def test_headers_the_email_package_cannot_read_are_skipped(from_line):
-    assert skip_reason(headers(from_line), OWN, "*") == "unreadable"
+    # Python 3.12 raises on these headers ("unreadable"); 3.13 parses them to no address ("sender").
+    assert skip_reason(headers(from_line), OWN, "*") in {"unreadable", "sender"}
 
 
 @pytest.mark.parametrize("date_line", [None, "Date: not a date"])

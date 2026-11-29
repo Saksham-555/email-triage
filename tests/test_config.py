@@ -31,6 +31,14 @@ def test_cost_from_price_table():
     assert PROFILES["kimi"].cost(1000, 200) == pytest.approx(0.004)
 
 
+def test_default_profile_is_groq(monkeypatch, tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("")  # never the real .env, which may set ET_MODEL_PROFILE
+    monkeypatch.setattr(config, "load_dotenv", lambda **kw: real_load_dotenv(env_file, **kw))
+    monkeypatch.delenv("ET_MODEL_PROFILE")
+    assert load_settings().profile.name == "groq"
+
+
 def test_settings_load_and_repr_hides_keys(monkeypatch):
     monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.slack.test/services/secret-path")
     settings = load_settings()

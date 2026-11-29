@@ -86,7 +86,7 @@ def _dry_run() -> bool:
 
 def load_settings() -> Settings:
     load_dotenv(override=False)  # real OS env vars win over .env
-    profile_name = os.environ.get("ET_MODEL_PROFILE", "kimi").strip().lower()
+    profile_name = os.environ.get("ET_MODEL_PROFILE", "groq").strip().lower()
     if profile_name not in PROFILES:
         raise ConfigError(f"ET_MODEL_PROFILE must be one of {', '.join(PROFILES)}")
     profile = PROFILES[profile_name]

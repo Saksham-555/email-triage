@@ -4,13 +4,13 @@ Each entry: what we chose, what else we considered, why, and the trade-off. Newe
 
 ## D1. Build AI email support triage into Monday.com (27 Nov)
 - Considered: speed-to-lead engine on a CRM, a lead quality gate, an appointment reply handler, a weekly report writer.
-- Why: Garrett named two of his three 90-day goals on the screening call: an AI system for email support tickets and a Monday.com integration. One demo covers both.
+- Why: two of the role's stated priorities are an AI system for email support tickets and a Monday.com integration. One demo covers both.
 - Trade-off: more new code to learn than extending lead-qualifier, in about three days.
 
 ## D2. Categories come from how lead vendors work, not from Vroom's real inbox (27 Nov)
 - Considered: generic helpdesk categories (bug, feature, question).
 - Why: Vroom sells exclusive leads and booked appointments to insurance agents and financial advisors. In that industry, support is mostly about bad-lead replacements, no-shows, billing and campaign changes. Vroom's site publishes no return policy, so these come from industry patterns (EverQuote, MediaAlpha, Hometown Quotes return policies).
-- Trade-off: they are a guess. Ask Garrett in the interview whether they match his inbox. Categories are one list in code, so changing them is easy.
+- Trade-off: they are a guess and should be checked against the real inbox. Categories are one list in code, so changing them is easy.
 
 ## D3. Demo inbox is a JSON POST endpoint, not a real mailbox (27 Nov)
 - Considered: Gmail API (push or polling), IMAP, Postmark, Mailgun, Cloudflare Email Workers, an n8n Gmail trigger.
@@ -66,7 +66,7 @@ Each entry: what we chose, what else we considered, why, and the trade-off. Newe
 - Found by: Opus review finding 1. We had also noted it when reading the plan.
 - Problem: a new email was saved as "failed" before the AI call, so a retry could start while the first call was still running, paying twice.
 - Chosen: rows start as "processing" with a claim time. A retry may take a row only if it is "failed", or "processing" for more than 120 seconds (which means the first attempt crashed). One conditional database update does the claim, so two retries cannot both win.
-- Considered: a plain "processing" status (a crash would leave the row stuck forever), or ignoring it (fine for a demo, weak in an interview).
+- Considered: a plain "processing" status (a crash would leave the row stuck forever), or ignoring it (fine for a demo, weak for a production system).
 - Trade-off: one more column and a time limit to choose. 120 seconds is four times the AI timeout.
 
 ## D14. Review findings we chose not to fix (27 Nov)

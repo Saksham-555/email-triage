@@ -56,19 +56,21 @@ Python 3.12, FastAPI, pydantic v2, httpx, SQLite, the `anthropic` and `openai` S
 
 ## Run it (Windows, PowerShell)
 
+Requires Python 3.12. The server will not start until `.env` has `GROQ_API_KEY`, `ET_INBOUND_API_KEY`, `MONDAY_API_TOKEN` and `MONDAY_WEBHOOK_SECRET`, and `board_config.json` exists (written by `scripts.setup_board`).
+
 ```powershell
 py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
-copy .env.example .env          # then fill in the values
+copy .env.example .env          # then fill in the values above
 .venv\Scripts\python -m pytest  # all mocked, no network
+.venv\Scripts\python -m scripts.setup_board        # create the Monday board once, writes board_config.json
 .venv\Scripts\python -m uvicorn app.main:app --port 8000
-.venv\Scripts\python -m scripts.seed           # three sample emails
+.venv\Scripts\python -m scripts.seed               # in a second window: three sample emails
 ```
 
-Optional steps, in order:
+Optional, after that:
 
 ```powershell
-.venv\Scripts\python -m scripts.setup_board        # create the Monday board once
 .venv\Scripts\python -m scripts.register_webhook   # needs a public URL, e.g. ngrok
 .venv\Scripts\python -m scripts.gmail_poll         # real Gmail (see Part 7 in .env.example)
 .venv\Scripts\python -m evals.run_evals --profile groq --delay 25
